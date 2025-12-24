@@ -1,11 +1,5 @@
-from __future__ import annotations
 from typing import Union, Dict, List
-
-type bencodeStrType = bytes
-type bencodeIntType = int
-type bencodeListType = List[bencodeType]
-type bencodeDictType = Dict[bytes, bencodeType]
-type bencodeType = Union[bencodeIntType, bencodeStrType, bencodeListType, bencodeDictType]
+from bencodeTypes import *
 
 
 def bencodeDict(inp: Dict[str, str | int | List | Dict]) -> bytes:
@@ -89,15 +83,15 @@ allowedStarts = {
 }
 
 
-def debencode(inp: bytes) -> bencodeType:
+def debencode(inp: bytes, maxdepth: int = 100) -> bencodeType:
     if len(inp) <= 0 or inp[0] not in allowedStarts:
         raise UnicodeDecodeError("bencode", inp, 0, 1, "Invalid bencode string")
     res = None
 
     if inp[0] == ord("d"):
-        res, end = debencodeDict(inp, 0)
+        res, end = debencodeDict(inp, 0, maxdepth)
     elif inp[0] == ord("l"):
-        res, end = debencodeList(inp, 0)
+        res, end = debencodeList(inp, 0, maxdepth)
     elif inp[0] == ord("i"):
         res, end = debencodeInt(inp, 0)
     else:
@@ -110,9 +104,53 @@ def debencode(inp: bytes) -> bencodeType:
     return res
 
 
-def debencodeDict(inp: bytes, start: int) -> tuple[Dict[bytes, bencodeType], int]:
-    res = {}
+def debencodeStackSearchNext(inp: bytes, start: int) -> int:
+    """Gets bytes of inp and index of start of list or dict
+    Returns index of element after the end(character e) of the list or dict"""
+    stack = []
+    i = start + 1
+    while i < len(inp):
+        if inp[i] == ord(b"e"):
+            i += 1
+            if len(stack) > 0:
+                stack.pop()
+            else:
+                return i
+        if inp[i] == ord(b"d"):
+            stack.append(b"d")
+            i += 1
+        elif inp[i] == ord(b"l"):
+            stack.append(b"l")
+            i += 1
+        elif inp[i] in range(ord(b"0"), ord(b"9") + 1):
+            stringStart, stringLength = getBencodeStringLength(inp, i)
+            i = stringStart + stringLength
+        elif inp[i] == ord(b"i"):
+            intStart = i
+            while i < len(inp) and inp[i] != ord(b"e"):
+                i += 1
+            if inp[i] != ord(b"e"):
+                raise UnicodeDecodeError(
+                    "bencode",
+                    inp,
+                    intStart,
+                    i,
+                    "Invalid bencode string integer encoding",
+                )
+            i += 1
+    raise UnicodeDecodeError(
+        "bencode", inp, start, i, "Didnt find close character for dict or list"
+    )
 
+
+def debencodeDict(
+    inp: bytes, start: int, maxdepth: int = 100
+) -> tuple[Dict[bytes, bencodeType] | bytes, int]:
+    if maxdepth <= 0:
+        end = debencodeStackSearchNext(inp, start)
+        return inp[start:end], end
+
+    res = {}
     if inp[start] != ord("d"):
         raise UnicodeDecodeError(
             "bencode", inp, start, start, "Bencode list decoding error, expected l"
@@ -132,9 +170,9 @@ def debencodeDict(inp: bytes, start: int) -> tuple[Dict[bytes, bencodeType], int
         currIndex = end
 
         if inp[currIndex] == ord("d"):
-            subres, end = debencodeDict(inp, currIndex)
+            subres, end = debencodeDict(inp, currIndex, maxdepth - 1)
         elif inp[currIndex] == ord("l"):
-            subres, end = debencodeList(inp, currIndex)
+            subres, end = debencodeList(inp, currIndex, maxdepth - 1)
         elif inp[currIndex] == ord("i"):
             subres, end = debencodeInt(inp, currIndex)
         else:
@@ -151,7 +189,13 @@ def debencodeDict(inp: bytes, start: int) -> tuple[Dict[bytes, bencodeType], int
     return res, currIndex
 
 
-def debencodeList(inp: bytes, start: int) -> tuple[List[bencodeType], int]:
+def debencodeList(
+    inp: bytes, start: int, maxdepth: int = 100
+) -> tuple[List[bencodeType] | bytes, int]:
+    if maxdepth <= 0:
+        end = debencodeStackSearchNext(inp, start)
+        return inp[start:end], end
+
     res = []
     if inp[start] != ord("l"):
         raise UnicodeDecodeError(
@@ -180,20 +224,15 @@ def debencodeList(inp: bytes, start: int) -> tuple[List[bencodeType], int]:
     return res, currIndex
 
 
-def debencodeString(inp: bytes, start: int) -> tuple[bytes, int]:
-    res = None
-    if len(inp) - start < 3:
-        raise UnicodeDecodeError(
-            "bencode", inp, start, start, "Bencode string is too small"
-        )
-
+def getBencodeStringLength(inp: bytes, start: int) -> tuple[int, int]:
+    """Returns 2 elements: length of string and an index of element after colon(:)"""
     lenLength = 0
     while len(inp) > start + lenLength and inp[start + lenLength] in range(
         ord("0"), ord("9") + 1
     ):
         lenLength += 1
 
-    if lenLength == 0:
+    if lenLength <= 0:
         raise UnicodeDecodeError(
             "bencode",
             inp,
@@ -210,22 +249,28 @@ def debencodeString(inp: bytes, start: int) -> tuple[bytes, int]:
             start + lenLength,
             "Bencode string decode error, expected column after string length",
         )
+    return int(inp[start : start + lenLength]), start + lenLength + 1
 
-    stringLength = int(inp[start : start + lenLength])
 
-    # current start + lenLength is a colon so +1 for start of the actual string
-    lenLength += 1
+def debencodeString(inp: bytes, start: int) -> tuple[bytes, int]:
+    res = None
+    if len(inp) - start < 3:
+        raise UnicodeDecodeError(
+            "bencode", inp, start, start, "Bencode string is too small"
+        )
 
-    res = inp[start + lenLength : start + lenLength + stringLength]
+    stringLength, stringStart = getBencodeStringLength(inp, start)
+
+    res = inp[stringStart : stringStart + stringLength]
     if len(res) < stringLength:
         raise UnicodeDecodeError(
             "bencode",
             inp,
-            start + lenLength,
-            start + lenLength + len(res),
-            "Bencode unexpected end of the string",
+            stringStart,
+            stringStart + len(res),
+            f"Bencode unexpected end of the string",
         )
-    end = start + lenLength + stringLength
+    end = stringStart + stringLength
 
     return res, end
 
