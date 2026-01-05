@@ -1,3 +1,4 @@
+from requests import request
 from bencodeTypes import (
     bencodeDictType,
     bencodeStrType,
@@ -7,18 +8,9 @@ from bencodeTypes import (
 from utils import debencode
 from typing import cast
 from hashlib import sha1
+from trackerAnnouncer import Announcer
 
-MAX_ANNOUNCES = 50
-
-
-class TorrentUploader:
-    def __init__(self) -> None:
-        pass
-
-
-class TorrentDownloader:
-    def __init__(self) -> None:
-        pass
+PORT = 6881
 
 
 class Torrent:
@@ -29,10 +21,7 @@ class Torrent:
     info_hash: bencodeStrType
     peer_id: bencodeStrType
     announce_list: list[list[bytes]] = []
-    announced = []
-
-    uploader: TorrentUploader
-    downloader: TorrentDownloader
+    announcer: Announcer
 
     def __init__(self, torrentfile: str) -> None:
         """Gets path to a file"""
@@ -41,14 +30,14 @@ class Torrent:
             self.torrent = cast(bencodeDictType, debencode(r))
 
             bencodedInfo = cast(
-                bytes,
+                bencodeStrType,
                 cast(bencodeDictType, debencode(r, 1))[b"info"],
             )
             self.info_hash = sha1(bencodedInfo).digest()
 
             if b"announce-list" in self.torrent.keys():
                 self.announce_list = cast(
-                    list[list[bytes]], self.torrent[b"announce-list"]
+                    list[list[bencodeStrType]], self.torrent[b"announce-list"]
                 )
             elif b"announce" in self.torrent.keys():
                 announce = cast(bytes, self.torrent[b"announce"])
@@ -72,8 +61,8 @@ class Torrent:
                         bencodeIntType, currentFile[b"length"]
                     )
                     length += currentFile[b"length"]
-            elif b"length" in self.torrent.keys():
-                length = cast(bencodeIntType, self.torrent[b"length"])
+            elif b"length" in self.torrent[b"info"].keys():
+                length = cast(bencodeIntType, self.torrent[b"info"][b"length"])
             else:
                 raise Exception("Length of torrent was not defined")
             self.length = length
@@ -88,8 +77,9 @@ class Torrent:
             self.peer_id = self.generate_peer_id()
 
     def get_announced_peers(self):
-        for i in range(min(len(self.announce_list), MAX_ANNOUNCES)):
-            url = self.announce_list[i][0]
+        if self.announcer is None:
+            self.announcer = Announcer(self.announce_list)
+        self.announcer.refresh_peers()
 
     def generate_peer_id(self) -> bytes:
         return sha1(self.info_hash + b"zuTorrent").digest()
