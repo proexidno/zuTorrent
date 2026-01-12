@@ -2,7 +2,7 @@ from random import randint
 from enum import Enum
 import struct
 from datetime import datetime, timedelta
-from typing import Optional
+from typing import Deque, Optional
 import asyncio
 from globalVars import PORT
 
@@ -14,46 +14,67 @@ def pack(*data):
     info = data[1::2]
     return struct.pack(format, *info)
 
+
 class DatagramReaderProtocol(asyncio.DatagramProtocol):
 
     def __init__(self):
-        self._buffer = bytearray()
+        self._messages: Deque[bytes] = Deque()
         self._waiter: Optional[asyncio.Future] = None
-        self._connection_lost = False
+        self._connection_lost: bool = False
         self._exception: Optional[Exception] = None
 
     def connection_made(self, transport: asyncio.DatagramTransport):
-        self.transport = transport
+        self._transport = transport
+
+    def pending_response(self) -> int:
+        return len(self._messages)
+
+    def flush(self) -> None:
+        self._messages.clear()
+
+    async def send_recieve(self, packet: bytes, repeat: int = 4) -> bytes:
+        # In documentation resending every 15 * 2 ^ n from 0 to 8 (inclusive)
+        for n in range(repeat):
+            self._transport.sendto(packet)
+
+            try:
+                response = await asyncio.wait_for(self.recv(), 15 * 2**n)
+            except (TimeoutError, ConnectionRefusedError):
+                continue
+            break
+        else:
+            return b""
+        return response
 
     async def recv(self) -> bytes:
         if self._waiter is not None:
             raise RuntimeError("Another coroutine is already waiting for incoming data")
 
-        if self._exception is not None:
-            exception = self._exception
-            self._exception = None
-            raise exception
+        if self._messages:
+            return self._messages.popleft()
 
-        if self._connection_lost:
-            raise ConnectionResetError("Connection lost")
-
-        if not self._buffer:
+        if self._exception is None and not self._connection_lost:
             self._waiter = asyncio.Future()
             try:
                 await self._waiter
             finally:
                 self._waiter = None
 
-        buffer = self._buffer
-        self._buffer = bytearray()
-        return bytes(buffer)
+        if self._exception is not None:
+            exception = self._exception
+            self._exception = None
+            raise exception
+        if self._connection_lost:
+            raise ConnectionResetError("Connection lost")
+
+        return self._messages.popleft()
 
     def _wakeup_waiter(self):
         if self._waiter is not None:
             self._waiter.set_result(None)
 
     def datagram_received(self, data: bytes, addr: tuple):
-        self._buffer.extend(data)
+        self._messages.append(data)
         self._wakeup_waiter()
 
     def error_received(self, exc: Exception):
@@ -65,19 +86,6 @@ class DatagramReaderProtocol(asyncio.DatagramProtocol):
         self._exception = exc
         self._wakeup_waiter()
 
-async def send_message(packet: bytes, transport: asyncio.DatagramTransport, protocol: DatagramReaderProtocol, repeat: int=4):
-    # In documentation resending every 15 * 2 ^ n from 0 to 8 (inclusive)
-    for n in range(repeat):
-        transport.sendto(packet)
-
-        try:
-            response = await asyncio.wait_for(protocol.recv(), 15 * 2**n)
-        except TimeoutError:
-            continue
-        break
-    else:
-        return b""
-    return response
 
 class UDPMessage:
     message = b""
@@ -240,12 +248,236 @@ class TrackerAnnounceRequest(UDPMessage):
         if action != 1:
             raise ValueError("Action is not announce")
 
+        interval = int.from_bytes(packet[12:16], "big", signed=False)
+
         peers = []
         for i in range(20, len(packet), 6):
             i1, i2, i3, i4 = packet[i : i + 4]
-            ip: bytes = f"{i1}.{i2}.{i3}.{i4}".encode()
+            ip: str= f"{i1}.{i2}.{i3}.{i4}"
 
             port: int = struct.unpack("!H", packet[i + 4 : i + 6])[0]
             peers.append((ip, port))
 
-        return peers
+        return peers, interval
+
+
+HANDSHAKE_PSTR_V1 = b"BitTorrent protocol"
+HANDSHAKE_PSTR_LEN = len(HANDSHAKE_PSTR_V1)
+
+
+class PeerHandshake(UDPMessage):
+    _info_hash: bytes
+    _peer_id: bytes
+
+    def __init__(self, info_hash: bytes, peer_id: bytes=b"-ZZ0007-000000000000") -> None:
+        """
+        handshake: <pstrlen><pstr><reserved><info_hash><peer_id>
+
+            - pstrlen: string length of <pstr>, as a single raw byte
+            - pstr: string identifier of the protocol
+            - reserved: eight (8) reserved bytes.
+            - info_hash: 20-byte SHA1 hash of the info key in the metainfo file.
+            - peer_id: 20-byte string used as a unique ID for the client.
+        """
+
+        self._info_hash = info_hash
+        self._peer_id = peer_id
+
+        assert len(self._info_hash) == 20
+        assert len(self._peer_id) == 20
+
+        self.message = pack(
+            "B",
+            HANDSHAKE_PSTR_LEN,
+            f"{HANDSHAKE_PSTR_LEN}s",
+            HANDSHAKE_PSTR_V1,
+            "Q",
+            0,  # reserved 8 bytes
+            "20s",
+            self._info_hash,
+            "20s",
+            self._peer_id,
+        )
+
+    def unpack(self, packet: bytes):
+
+        raise NotImplementedError()
+
+
+class PeerKeepAlive(UDPMessage):
+    def __init__(self) -> None:
+        """
+        <length prefix><message ID><payload>
+
+        keep-alive: <len=0000>
+        """
+
+        self.message = pack("L", 0)
+
+
+class PeerChoke(UDPMessage):
+    def __init__(self) -> None:
+        """
+        <length prefix><message ID><payload>
+
+        choke: <len=0001><id=0>
+        """
+
+        self.message = pack("L", 1, "B", 0)
+
+
+class PeerUnChoke(UDPMessage):
+    def __init__(self) -> None:
+        """
+        <length prefix><message ID><payload>
+
+        unchoke: <len=0001><id=1>
+        """
+
+        self.message = pack("L", 1, "B", 1)
+
+
+class PeerInterested(UDPMessage):
+    def __init__(self) -> None:
+        """
+        <length prefix><message ID><payload>
+
+        interested: <len=0001><id=2>
+        """
+
+        self.message = pack("L", 1, "B", 2)
+
+
+class PeerUnInterested(UDPMessage):
+    def __init__(self) -> None:
+        """
+        <length prefix><message ID><payload>
+
+        not interested: <len=0001><id=3>
+        """
+
+        self.message = pack("L", 1, "B", 3)
+
+
+class PeerHave(UDPMessage):
+    _piece_index: int
+
+    def __init__(self, piece_index: int) -> None:
+        """
+        <length prefix><message ID><payload>
+
+        have: <len=0005><id=4><piece index>
+        """
+        self._piece_index = piece_index
+
+        self.message = pack("L", 5, "B", 4, "L", self._piece_index)
+
+
+class PeerBitfield(UDPMessage):
+    def __init__(self) -> None:
+        """
+        <length prefix><message ID><payload>
+
+        bitfield: <len=0001+X><id=5><bitfield>
+
+        The bitfield message is variable length, where X is the length of the bitfield. The payload is a bitfield representing the pieces that have been successfully downloaded. The high bit in the first byte corresponds to piece index 0. Bits that are cleared indicated a missing piece, and set bits indicate a valid and available piece. Spare bits at the end are set to zero.
+
+        Some clients (Deluge for example) send bitfield with missing pieces even if it has all data. Then it sends rest of pieces as have messages. They are saying this helps against ISP filtering of BitTorrent protocol. It is called lazy bitfield.
+
+        A bitfield of the wrong length is considered an error. Clients should drop the connection if they receive bitfields that are not of the correct size, or if the bitfield has any of the spare bits set.
+        """
+
+        self.message = pack("L", 0)
+        raise NotImplementedError()
+
+
+class PeerRequest(UDPMessage):
+    _piece_index: int
+    _offset: int
+
+    def __init__(self, piece_index: int, offset: int) -> None:
+        """
+        <length prefix><message ID><payload>
+
+        request: <len=0013><id=6><index><begin><length>
+
+        The request message is fixed length, and is used to request a block. The payload contains the following information:
+
+            - index: integer specifying the zero-based piece index
+            - begin: integer specifying the zero-based byte offset within the piece
+            - length: integer specifying the requested length.
+        """
+        self._piece_index = piece_index
+        self._offset = offset
+
+        self.message = pack(
+            "L", 13, "B", 6, "L", self._piece_index, "L", self._offset, "L", 2**14
+        )
+
+
+class PeerPiece(UDPMessage):
+    _piece_index: int
+    _offset: int
+    _length: int
+    _block: bytes
+
+    def __init__(self, piece_index: int, offset: int, block: bytes) -> None:
+        """
+        <length prefix><message ID><payload>
+
+        piece: <len=0009+X><id=7><index><begin><block>
+
+        The piece message is variable length, where X is the length of the block. The payload contains the following information:
+
+            - index: integer specifying the zero-based piece index
+            - begin: integer specifying the zero-based byte offset within the piece
+            - block: block of data, which is a subset of the piece specified by index.
+        """
+
+        self._piece_index = piece_index
+        self._offset = offset
+        self._length = len(block)
+        self._block = block
+
+        self.message = pack(
+            "L",
+            9 + self._length,
+            "B",
+            7,
+            "L",
+            self._piece_index,
+            "L",
+            self._offset,
+            "{}s",
+            block,
+        )
+
+
+class PeerCancel(UDPMessage):
+    def __init__(self, piece_index: int, offset: int) -> None:
+        """
+        <length prefix><message ID><payload>
+
+        cancel: <len=0013><id=8><index><begin><length>
+
+        The cancel message is fixed length, and is used to cancel block requests. The payload is identical to that of the "request" message. It is typically used during "End Game".
+        """
+        self._piece_index = piece_index
+        self._offset = offset
+
+        self.message = pack(
+            "L", 13, "B", 8, "L", self._piece_index, "L", self._offset, "L", 2**14
+        )
+
+
+class PeerPort(UDPMessage):
+    def __init__(self) -> None:
+        """
+        <length prefix><message ID><payload>
+
+        port: <len=0003><id=9><listen-port>
+
+        The port message is sent by newer versions of the Mainline that implements a DHT tracker. The listen port is the port this peer's DHT node is listening on. This peer should be inserted in the local routing table (if DHT tracker is supported).
+        """
+
+        raise NotImplementedError()

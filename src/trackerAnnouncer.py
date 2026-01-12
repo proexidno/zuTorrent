@@ -5,25 +5,26 @@ from typing import cast
 import urllib.parse as parse
 from struct import unpack
 import udpMessage
-from bencodeTypes import bencodeDictType, bencodeStrType
+from bencodeTypes import bencodeDictType, bencodeIntType, bencodeStrType
 from datetime import datetime
 from dataclasses import dataclass
-
-PORT = 6881
-
 from utils import debencode
+from globalVars import PORT
+from socket import gaierror
+
 
 """
 Class to get list of peers from annoce_list
 """
 
-MAX_ANNOUNCES = 50
 
 @dataclass
 class TrackerInfo:
     url: parse.ParseResult
     connection_id: int
     valid_until: float
+    interval: int
+
 
 class Announcer:
 
@@ -35,7 +36,9 @@ class Announcer:
 
     def __init__(self, info_hash, peer_id, announce_list: list[list[bytes]]) -> None:
         for tracker in announce_list:
-            self._trackers.append(TrackerInfo(parse.urlparse(tracker[0].decode()), 0, 0))
+            self._trackers.append(
+                TrackerInfo(parse.urlparse(tracker[0].decode()), 0, 0, 3600)
+            )
 
         assert len(info_hash) == 20
         self._info_hash = info_hash
@@ -45,10 +48,10 @@ class Announcer:
 
         self._loop = asyncio.get_event_loop()
 
-    async def fetch_peers(self, uploaded: int, downloaded: int, left: int):
+    async def announce(self, uploaded: int, downloaded: int, left: int) -> dict[str, list[tuple[str, int]]]:
         tasks = []
 
-        for i in range(min(len(self._trackers), MAX_ANNOUNCES)):
+        for i in range(len(self._trackers)):
             tracker = self._trackers[i]
             if tracker.url.scheme.startswith("udp"):
                 tasks.append(self.announce_udp(i, uploaded, downloaded, left))
@@ -56,7 +59,9 @@ class Announcer:
                 tasks.append(self.announce_http(i, uploaded, downloaded, left))
             else:
                 raise Exception("Unknown announce protocol")
-        responses = await asyncio.gather(*tasks)
+
+        responses = dict(await asyncio.gather(*tasks))
+
         return responses
 
     async def announce_http(
@@ -65,8 +70,9 @@ class Announcer:
         uploaded: int,
         downloaded: int,
         left: int,
-    ) -> list[tuple[bytes, int]]:
+    ) -> tuple[str, list[tuple[str, int]]]:
         tracker = self._trackers[tracker_index]
+        tracker_name = tracker.url.geturl()
 
         params = {
             "info_hash": self._info_hash,
@@ -87,32 +93,38 @@ class Announcer:
                     response = await res.read()
 
                     if len(response) < 1 or response[0] != ord(b"d"):
-                        return []
+                        return tracker_name, []
                     debencoded = cast(bencodeDictType, debencode(response))
 
                     if b"peers" not in debencoded:
-                        return []
+                        return tracker_name, []
+
+                    debencoded[b"interval"] = cast(
+                        bencodeIntType, debencoded[b"interval"]
+                    )
+                    interval: int = debencoded[b"interval"]
+                    self._trackers[tracker_index].interval = interval
 
                     debencoded[b"peers"] = cast(bencodeStrType, debencoded[b"peers"])
                     if len(debencoded[b"peers"]) < 6:
-                        return []
+                        return tracker_name, []
 
                     result = []
                     for i in range(0, len(debencoded[b"peers"]), 6):
                         i1, i2, i3, i4 = debencoded[b"peers"][i : i + 4]
-                        ip: bytes = f"{i1}.{i2}.{i3}.{i4}".encode()
+                        ip: str = f"{i1}.{i2}.{i3}.{i4}"
 
                         port: int = unpack("!H", debencoded[b"peers"][i + 4 : i + 6])[0]
                         result.append((ip, port))
 
-                    return result
+                    return tracker_name, result
             except (
                 TimeoutError,
                 aiohttp.ClientConnectorDNSError,
                 aiohttp.ClientConnectorError,
                 aiohttp.InvalidUrlClientError,
             ):
-                return []
+                return tracker_name, []
 
     async def announce_udp(
         self,
@@ -120,8 +132,9 @@ class Announcer:
         uploaded: int,
         downloaded: int,
         left: int,
-    ) -> list[tuple[bytes, int]]:
+    ) -> tuple[str, list[tuple[bytes, int]]]:
         tracker = self._trackers[tracker_index]
+        tracker_name = tracker.url.geturl()
         host = tracker.url.hostname
         port = tracker.url.port
 
@@ -135,22 +148,23 @@ class Announcer:
                 udpMessage.DatagramReaderProtocol,
                 remote_addr=(host, port),
             )
-        except:
-            return []
+        except gaierror:
+            return tracker_name, []
 
         try:
             if datetime.now().timestamp() > tracker.valid_until:
                 message = udpMessage.TrackerConnectRequest()
                 packet = message.to_bytes()
+                protocol.flush()
+                response = await protocol.send_recieve(packet, 2)
 
-                response = await udpMessage.send_message(packet, transport, protocol, 2)
                 if len(response) <= 0:
-                    return []
+                    return tracker_name, []
 
                 connection_id, valid_until = message.unpack(response)
 
                 self._trackers[tracker_index].connection_id = connection_id
-                self._trackers[tracker_index].valid_until= valid_until
+                self._trackers[tracker_index].valid_until = valid_until
 
                 tracker = self._trackers[tracker_index]
 
@@ -161,15 +175,24 @@ class Announcer:
                 downloaded,
                 uploaded,
                 left,
-                udpMessage.TrackerAnnnounceEvent.NONE
+                udpMessage.TrackerAnnnounceEvent.NONE,
             )
             packet = message.to_bytes()
 
-            response = await udpMessage.send_message(packet, transport, protocol, 2)
+            protocol.flush()
+            response = await protocol.send_recieve(packet, 2)
             if len(response) <= 0:
-                return []
+                return tracker_name, []
 
-            return message.unpack(response)
+            peers, interval = message.unpack(response)
+            self._trackers[tracker_index].interval = max(interval, 1800)
+            return tracker_name, peers
+        except (
+            ConnectionRefusedError,
+            ConnectionResetError,
+            OSError,
+            ValueError,  # Packet error
+        ):
+            return tracker_name, []
         finally:
             transport.close()
-        return []
