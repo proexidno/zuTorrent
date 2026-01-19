@@ -1,18 +1,18 @@
 from random import randint
 from enum import Enum
-import struct
+from struct import unpack, pack
 from datetime import datetime, timedelta
 from typing import Deque, Optional
 import asyncio
 from globalVars import PORT
 
 
-def pack(*data):
+def msgPack(*data):
     assert len(data) % 2 == 0
 
     format = "!" + "".join(data[::2])
     info = data[1::2]
-    return struct.pack(format, *info)
+    return pack(format, *info)
 
 
 class DatagramReaderProtocol(asyncio.DatagramProtocol):
@@ -87,7 +87,7 @@ class DatagramReaderProtocol(asyncio.DatagramProtocol):
         self._wakeup_waiter()
 
 
-class UDPMessage:
+class Message:
     message = b""
 
     def to_bytes(self):
@@ -97,19 +97,18 @@ class UDPMessage:
         raise NotImplementedError()
 
 
-class TrackerConnectRequest(UDPMessage):
+class TrackerConnectRequest(Message):
     _transaction_id: int
 
     def __init__(self):
         """
-        Offset  Size            Name            Value
-        0       32-bit integer  action          0 // connect
-        4       32-bit integer  transaction_id
-        8       64-bit integer  connection_id
+        0       64-bit integer  protocol_id     0x41727101980 // magic constant
+        8       32-bit integer  action          0 // connect
+        12      32-bit integer  transaction_id
         16
         """
         self._transaction_id = randint(0, 2**32 - 1)
-        self.message = pack("Q", 0x41727101980, "L", 0, "L", self._transaction_id)
+        self.message = msgPack("Q", 0x41727101980, "L", 0, "L", self._transaction_id)
 
     def unpack(self, packet: bytes):
         """
@@ -128,9 +127,9 @@ class TrackerConnectRequest(UDPMessage):
         if len(packet) < 16:
             raise ValueError("Unexpected length of packet")
 
-        action = int.from_bytes(packet[:4], "big", signed=False)
-        transction_id = int.from_bytes(packet[4:8], "big", signed=False)
-        connection_id = int.from_bytes(packet[8:16], "big", signed=False)
+        (action,) = unpack('!L', packet[:4])
+        (transction_id,) = unpack('!L', packet[4:8])
+        (connection_id,) = unpack('!Q', packet[8:16])
 
         if self._transaction_id != transction_id:
             raise ValueError("Transacition id doesnt match")
@@ -150,7 +149,7 @@ class TrackerAnnnounceEvent(Enum):
     STOPPED = 3
 
 
-class TrackerAnnounceRequest(UDPMessage):
+class TrackerAnnounceRequest(Message):
     _transaction_id: int
     _connection_id: int
 
@@ -189,7 +188,7 @@ class TrackerAnnounceRequest(UDPMessage):
         assert len(self._info_hash) == 20
         assert len(self._peer_id) == 20
 
-        self.message = pack(
+        self.message = msgPack(
             "Q",
             self._connection_id,
             "L",
@@ -239,8 +238,8 @@ class TrackerAnnounceRequest(UDPMessage):
         if len(packet) < 20:
             raise ValueError("Unexpected length of packet")
 
-        action = int.from_bytes(packet[:4], "big", signed=False)
-        transction_id = int.from_bytes(packet[4:8], "big", signed=False)
+        (action,) = unpack('!L', packet[:4])
+        (transction_id,) = unpack('!L', packet[4:8])
 
         if self._transaction_id != transction_id:
             raise ValueError("Transacition id doesnt match")
@@ -248,14 +247,14 @@ class TrackerAnnounceRequest(UDPMessage):
         if action != 1:
             raise ValueError("Action is not announce")
 
-        interval = int.from_bytes(packet[12:16], "big", signed=False)
+        (interval,) = unpack('!L', packet[12:16])
 
         peers = []
         for i in range(20, len(packet), 6):
             i1, i2, i3, i4 = packet[i : i + 4]
             ip: str= f"{i1}.{i2}.{i3}.{i4}"
 
-            port: int = struct.unpack("!H", packet[i + 4 : i + 6])[0]
+            (port,) = unpack("!H", packet[i + 4 : i + 6])
             peers.append((ip, port))
 
         return peers, interval
@@ -265,7 +264,7 @@ HANDSHAKE_PSTR_V1 = b"BitTorrent protocol"
 HANDSHAKE_PSTR_LEN = len(HANDSHAKE_PSTR_V1)
 
 
-class PeerHandshake(UDPMessage):
+class PeerHandshake(Message):
     _info_hash: bytes
     _peer_id: bytes
 
@@ -286,7 +285,7 @@ class PeerHandshake(UDPMessage):
         assert len(self._info_hash) == 20
         assert len(self._peer_id) == 20
 
-        self.message = pack(
+        self.message = msgPack(
             "B",
             HANDSHAKE_PSTR_LEN,
             f"{HANDSHAKE_PSTR_LEN}s",
@@ -300,11 +299,37 @@ class PeerHandshake(UDPMessage):
         )
 
     def unpack(self, packet: bytes):
+        assert len(packet) == 49 + HANDSHAKE_PSTR_LEN
 
-        raise NotImplementedError()
+        (pstrlen,) = unpack('!B', packet[0:1])
+
+        assert pstrlen == HANDSHAKE_PSTR_LEN
+        handshake_pstr = packet[1:1 + pstrlen]
+        assert handshake_pstr == HANDSHAKE_PSTR_V1
+
+        start_info_hash = 1 + HANDSHAKE_PSTR_LEN + 8
+        if packet[start_info_hash:start_info_hash + 20] != self._info_hash:
+            raise ValueError("Info hash doesnt match")
+
+        start_peer_id = start_info_hash + 20
+        peer_id = packet[start_peer_id:start_peer_id + 20]
+
+        return peer_id
 
 
-class PeerKeepAlive(UDPMessage):
+class MessageTypes(Enum):
+    choke = 0
+    unchoke = 1
+    interested = 2
+    not_interested = 3
+    have = 4
+    bitfield = 5
+    request = 6
+    piece = 7
+    cancel = 8
+    port = 9
+
+class PeerKeepAlive(Message):
     def __init__(self) -> None:
         """
         <length prefix><message ID><payload>
@@ -312,10 +337,10 @@ class PeerKeepAlive(UDPMessage):
         keep-alive: <len=0000>
         """
 
-        self.message = pack("L", 0)
+        self.message = msgPack("L", 0)
 
 
-class PeerChoke(UDPMessage):
+class PeerChoke(Message):
     def __init__(self) -> None:
         """
         <length prefix><message ID><payload>
@@ -323,10 +348,10 @@ class PeerChoke(UDPMessage):
         choke: <len=0001><id=0>
         """
 
-        self.message = pack("L", 1, "B", 0)
+        self.message = msgPack("L", 1, "B", MessageTypes.choke.value)
 
 
-class PeerUnChoke(UDPMessage):
+class PeerUnChoke(Message):
     def __init__(self) -> None:
         """
         <length prefix><message ID><payload>
@@ -334,10 +359,10 @@ class PeerUnChoke(UDPMessage):
         unchoke: <len=0001><id=1>
         """
 
-        self.message = pack("L", 1, "B", 1)
+        self.message = msgPack("L", 1, "B", MessageTypes.unchoke.value)
 
 
-class PeerInterested(UDPMessage):
+class PeerInterested(Message):
     def __init__(self) -> None:
         """
         <length prefix><message ID><payload>
@@ -345,10 +370,10 @@ class PeerInterested(UDPMessage):
         interested: <len=0001><id=2>
         """
 
-        self.message = pack("L", 1, "B", 2)
+        self.message = msgPack("L", 1, "B", MessageTypes.interested.value)
 
 
-class PeerUnInterested(UDPMessage):
+class PeerNotInterested(Message):
     def __init__(self) -> None:
         """
         <length prefix><message ID><payload>
@@ -356,10 +381,10 @@ class PeerUnInterested(UDPMessage):
         not interested: <len=0001><id=3>
         """
 
-        self.message = pack("L", 1, "B", 3)
+        self.message = msgPack("L", 1, "B", MessageTypes.not_interested.value)
 
 
-class PeerHave(UDPMessage):
+class PeerHave(Message):
     _piece_index: int
 
     def __init__(self, piece_index: int) -> None:
@@ -370,10 +395,10 @@ class PeerHave(UDPMessage):
         """
         self._piece_index = piece_index
 
-        self.message = pack("L", 5, "B", 4, "L", self._piece_index)
+        self.message = msgPack("L", 5, "B", MessageTypes.have.value, "L", self._piece_index)
 
 
-class PeerBitfield(UDPMessage):
+class PeerBitfield(Message):
     def __init__(self) -> None:
         """
         <length prefix><message ID><payload>
@@ -387,11 +412,11 @@ class PeerBitfield(UDPMessage):
         A bitfield of the wrong length is considered an error. Clients should drop the connection if they receive bitfields that are not of the correct size, or if the bitfield has any of the spare bits set.
         """
 
-        self.message = pack("L", 0)
+        self.message = msgPack("L", 0)
         raise NotImplementedError()
 
 
-class PeerRequest(UDPMessage):
+class PeerRequest(Message):
     _piece_index: int
     _offset: int
 
@@ -410,12 +435,12 @@ class PeerRequest(UDPMessage):
         self._piece_index = piece_index
         self._offset = offset
 
-        self.message = pack(
-            "L", 13, "B", 6, "L", self._piece_index, "L", self._offset, "L", 2**14
+        self.message = msgPack(
+            "L", 13, "B", MessageTypes.request.value, "L", self._piece_index, "L", self._offset, "L", 2**14
         )
 
 
-class PeerPiece(UDPMessage):
+class PeerPiece(Message):
     _piece_index: int
     _offset: int
     _length: int
@@ -439,11 +464,11 @@ class PeerPiece(UDPMessage):
         self._length = len(block)
         self._block = block
 
-        self.message = pack(
+        self.message = msgPack(
             "L",
             9 + self._length,
             "B",
-            7,
+            MessageTypes.piece.value,
             "L",
             self._piece_index,
             "L",
@@ -453,7 +478,7 @@ class PeerPiece(UDPMessage):
         )
 
 
-class PeerCancel(UDPMessage):
+class PeerCancel(Message):
     def __init__(self, piece_index: int, offset: int) -> None:
         """
         <length prefix><message ID><payload>
@@ -465,12 +490,12 @@ class PeerCancel(UDPMessage):
         self._piece_index = piece_index
         self._offset = offset
 
-        self.message = pack(
-            "L", 13, "B", 8, "L", self._piece_index, "L", self._offset, "L", 2**14
+        self.message = msgPack(
+            "L", 13, "B", MessageTypes.cancel.value, "L", self._piece_index, "L", self._offset, "L", 2**14
         )
 
 
-class PeerPort(UDPMessage):
+class PeerPort(Message):
     def __init__(self) -> None:
         """
         <length prefix><message ID><payload>

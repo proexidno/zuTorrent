@@ -16,7 +16,6 @@ class Torrent:
     _length: bencodeIntType
     _piece_length: bencodeIntType
     _info_hash: bencodeStrType
-    _peer_id: bencodeStrType
     _announce_list: list[list[bytes]] = []
     _announcer: Announcer
 
@@ -49,7 +48,6 @@ class Torrent:
                 self._announce_list = [[announce]]
             else:
                 raise Exception("Announce of torrent was not defined")
-            # TODO: Start announce loop
 
             self._torrent[b"info"] = cast(bencodeDictType, self._torrent[b"info"])
 
@@ -80,9 +78,7 @@ class Torrent:
                 bencodeIntType, self._torrent[b"info"][b"piece length"]
             )
 
-            self._peer_id = self.generate_peer_id()
-
-    def generate_peer_id(self) -> bytes:
-        if self._torrent is None:
-            return b""
-        return sha1(self._info_hash + b"zuTorrent").digest()
+        def __hash__(self):
+            if not self._info_hash:
+                return 0
+            return hash(self._info_hash)

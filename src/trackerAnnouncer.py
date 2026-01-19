@@ -156,7 +156,7 @@ class Announcer:
                 message = udpMessage.TrackerConnectRequest()
                 packet = message.to_bytes()
                 protocol.flush()
-                response = await protocol.send_recieve(packet, 2)
+                response = await protocol.send_recieve(packet, 1)
 
                 if len(response) <= 0:
                     return tracker_name, []
@@ -180,7 +180,7 @@ class Announcer:
             packet = message.to_bytes()
 
             protocol.flush()
-            response = await protocol.send_recieve(packet, 2)
+            response = await protocol.send_recieve(packet, 1)
             if len(response) <= 0:
                 return tracker_name, []
 
