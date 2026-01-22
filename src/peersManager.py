@@ -1,6 +1,7 @@
 from asyncio.locks import Lock
 from typing import Optional
 from peer import Peer
+from peerServer import PeerServer
 from torrent import Torrent
 import asyncio
 from trackerAnnouncer import Announcer
@@ -21,8 +22,12 @@ class PeersManager:
     _my_bitfield: bytearray
     _my_bifield_lock: Lock = Lock()
 
+    _peer_server: PeerServer
+
     def __init__(self) -> None:
         self._peer_id = b'-Zu0002-000000000000'
+        self._peer_server = PeerServer(self._peer_id, self.handle_add_peer, self.get_bitfield, self.handle_peer_request, self.handle_peer_piece)
+
 
     def add_torrent(self, path: str):
         self._torrent = Torrent()
@@ -30,6 +35,11 @@ class PeersManager:
         self._my_bitfield = bytearray(ceil(ceil(self._torrent._length / self._torrent._piece_length) / 8))
 
         self._announcer = Announcer(self._torrent._info_hash, self._peer_id, self._torrent._announce_list)
+
+    @property
+    async def get_bitfield(self):
+        async with self._my_bifield_lock:
+            return self._my_bitfield
 
     async def reannounce_trackers(self):
         if self._torrent is None or self._announcer is None:
@@ -43,28 +53,27 @@ class PeersManager:
 
         connected_peers = 0
 
-        async with self._peers_lock:
-            for tracker, peers in response.items():
-                for peer in peers:
-                    if connected_peers >= MAX_CONNECTIONS:
-                        break
+        for tracker, peers in response.items():
+            for peer in peers:
+                if connected_peers >= MAX_CONNECTIONS:
+                    break
 
-                    if peer in seen_peers:
+                if peer in seen_peers:
+                    continue
+                seen_peers.add(peer)
+
+                if peer in self._peers and not self._peers[peer]._healthy:
+                    # Give a chance to reconnect
+                    rand = randrange(10)
+                    if rand != 0:
                         continue
-                    seen_peers.add(peer)
+                connected_peers += 1
 
-                    if peer in self._peers and not self._peers[peer]._healthy:
-                        # Give a chance to reconnect
-                        rand = randrange(10)
-                        if rand != 0:
-                            continue
-                    connected_peers += 1
+                newPeer = await self.handle_add_peer(peer)
+                if newPeer is None:
+                    raise Exception("Torrent is gone unexpextidly")
 
-                    if peer not in self._peers:
-                        newPeer = Peer(*peer, self._torrent._info_hash, self._peer_id, self._torrent._length, self._torrent._piece_length)
-                        self._peers[peer] = newPeer
-
-                    connections.append(self._peers[peer].restart(self._my_bitfield, self.handle_peer_request, self.handle_peer_piece)) # This doesnt run untill gather(*connections)
+                connections.append(newPeer.restart(self._my_bitfield, self.handle_peer_request, self.handle_peer_piece)) # This doesnt run untill gather(*connections)
 
         print(f"Trying to connect to {len(seen_peers)} peers")
         await asyncio.gather(*connections)
@@ -82,6 +91,16 @@ class PeersManager:
     def cancel_peer_loops(self):
         for peer in self._peers.values():
             peer.cancel_loop()
+
+    async def handle_add_peer(self, peer: tuple[str, int]) -> Optional[Peer]:
+        if self._torrent is None:
+            return None
+
+        async with self._peers_lock:
+            if peer not in self._peers:
+                newPeer = Peer(*peer, self._torrent._info_hash, self._peer_id, self._torrent._length, self._torrent._piece_length)
+                self._peers[peer] = newPeer
+            return self._peers[peer]
 
     async def handle_peer_request(self, index: int, brgin: int, length: int) -> bytes:
         raise NotImplementedError()

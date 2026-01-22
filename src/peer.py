@@ -46,7 +46,8 @@ class Peer:
         self._torrent_lngth = torrent_length
         self._piece_length = piece_length
         self._piece_count = ceil(torrent_length / piece_length)
-        self._their_bitfield = bytearray(ceil(self._piece_count / 8))
+        self._bitfield_length = ceil(self._piece_count / 8)
+        self._their_bitfield = bytearray(self._bitfield_length)
 
         self._addr = addr
         self._port = port
@@ -66,17 +67,38 @@ class Peer:
         self._peer_interested = False
 
         await self.connect()
-        await self.send_handshake(self._info_hash, self._peer_id)
+        await self.send_handshake()
         if not self._healthy:
             await self.close_connection()
             return
         self.send_bitfield(bitfield)
+
+        if not self._healthy:
+            await self.close_connection()
+            return
+        self._loop = create_task(self.listen_loop(request_callback, piece_callback))
+
+    async def accept_from_server(self, reader: StreamReader, writer: StreamWriter, bitfield: bytearray, request_callback, piece_callback):
+        self._reader = reader
+        self._writer = writer
+
+        self._healthy = True
+
+        await self.send_handshake()
+
+        if not self._healthy:
+            await self.close_connection()
+            return
+        self.send_bitfield(bitfield)
+
+        if not self._healthy:
+            await self.close_connection()
+            return
         self._loop = create_task(self.listen_loop(request_callback, piece_callback))
 
     def cancel_loop(self):
         if self._loop is None:
             return
-        self._healthy = False
         if not self._loop.done():
             self._loop.cancel()
         self._loop = None
@@ -84,7 +106,6 @@ class Peer:
     async def close_connection(self):
         if self._writer is None:
             return
-        self._writer.close()
         try:
             await self._writer.wait_closed()
         except ConnectionResetError:
@@ -96,18 +117,10 @@ class Peer:
         self._healthy = True
         try:
             self._reader, self._writer = await asyncio.wait_for(asyncio.open_connection(self._addr, self._port), 15)
-        except TimeoutError:
-            await self.close_connection()
+        except (TimeoutError, ConnectionRefusedError, OSError):
             self._healthy = False
-        except ConnectionRefusedError:
+            self.cancel_loop()
             await self.close_connection()
-            self._healthy = False
-        except OSError as e:
-            print(e)
-            await self.close_connection()
-            self._healthy = False
-        finally:
-            pass
 
     async def send_message(self, packet: bytes):
         if not self._healthy or self._writer is None:
@@ -117,12 +130,12 @@ class Peer:
             self._writer.write(packet)
             await self._writer.drain()
 
-    async def send_handshake(self, info_hash: bytes, peer_id: bytes) -> None:
+    async def send_handshake(self) -> None:
         if not self._healthy or self._writer is None or self._reader is None:
             return
 
         try:
-            message = udpMessage.PeerHandshake(info_hash, peer_id)
+            message = udpMessage.PeerHandshake(self._info_hash, self._peer_id)
             packet = message.to_bytes()
 
             await self.send_message(packet)
@@ -131,21 +144,20 @@ class Peer:
                 response = await asyncio.wait_for(self._reader.readexactly(68), 10)
             except (TimeoutError, IncompleteReadError, ConnectionResetError):
                 self._healthy = False
+                self.cancel_loop()
                 await self.close_connection()
                 return
 
             self._their_peer_id = message.unpack(response)
-        except AssertionError:
-            # print("ERROR:", self._addr, self._port, "Timeout error")
-            self._healthy = False
         except (
+                AssertionError,
                 ConnectionResetError,
                 ValueError,
                 OSError
             ):
             self._healthy = False
-        finally:
-            pass
+            self.cancel_loop()
+            await self.close_connection()
 
     def send_choke(self):
         if not self._healthy or self._writer is None:
@@ -315,18 +327,21 @@ class Peer:
                 data = await asyncio.wait_for(self._reader.readexactly(4), 120)
             except TimeoutError as e:
                 print("TIMEOUT ERROR", self._addr, self._port, e)
-                self.cancel_loop()
+                self._healthy = False
                 await self.close_connection()
+                self.cancel_loop()
                 break
-            except IncompleteReadError as e:
+            except (IncompleteReadError, ConnectionResetError) as e:
                 print("LOOP ERROR", self._addr, self._port, e)
-                self.cancel_loop()
+                self._healthy = False
                 await self.close_connection()
+                self.cancel_loop()
                 break
             except Exception as e:
                 print("UNKNOWN LOOP ERROR", self._addr, self._port, e)
-                self.cancel_loop()
+                self._healthy = False
                 await self.close_connection()
+                self.cancel_loop()
                 break
 
             (length, ) = unpack("!L", data)
@@ -341,6 +356,10 @@ class Peer:
                 message_id = udpMessage.MessageTypes(msg_id)
             except ValueError:
                 print("Unknown msg_id")
+                self._healthy = False
+                await self.close_connection()
+                self.cancel_loop()
+                break
 
             match message_id:
                 case udpMessage.MessageTypes.choke:
@@ -378,11 +397,12 @@ class Peer:
                     create_task(self.cancel_piece(index, offset))
 
                 case udpMessage.MessageTypes.bitfield:
-                    if length != 1 + self._piece_count:
+                    if length != 1 + self._bitfield_length:
                         raise ValueError("Invalid message length")
 
                     data = await asyncio.wait_for(self._reader.readexactly(length - 1), 5)
                     self._their_bitfield = bytearray(data)
+                    print(self._addr, self._port, self._their_bitfield.hex())
 
                 case udpMessage.MessageTypes.piece:
                     if length != 9 + PIECE_LENGTH:
@@ -394,6 +414,6 @@ class Peer:
                 case udpMessage.MessageTypes.port:
                     # Not implemented
                     continue
-
                 case _:
+                    print(message_id)
                     raise ValueError("Invalid message id")

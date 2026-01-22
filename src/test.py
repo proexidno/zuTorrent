@@ -15,7 +15,6 @@ async def main():
     peersManager = PeersManager()
     peersManager.add_torrent("torrents/ADA06433856C8F5845FEED8B65BE0E72E1B1787A.torrent")
 
-    responses = await peersManager.reannounce_trackers()
     await asyncio.sleep(310)
     peersManager.cancel_peer_loops()
 
