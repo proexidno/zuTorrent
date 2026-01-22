@@ -399,7 +399,7 @@ class PeerHave(Message):
 
 
 class PeerBitfield(Message):
-    def __init__(self) -> None:
+    def __init__(self, bitfield: bytearray) -> None:
         """
         <length prefix><message ID><payload>
 
@@ -412,8 +412,7 @@ class PeerBitfield(Message):
         A bitfield of the wrong length is considered an error. Clients should drop the connection if they receive bitfields that are not of the correct size, or if the bitfield has any of the spare bits set.
         """
 
-        self.message = msgPack("L", 0)
-        raise NotImplementedError()
+        self.message = msgPack("L", 1 + len(bitfield), "B", 5, "s", bytes(bitfield))
 
 
 class PeerRequest(Message):
