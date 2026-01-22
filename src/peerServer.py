@@ -30,7 +30,7 @@ class PeerServer:
                 pass
             return
 
-        newPeer.accept_from_server(reader, writer, await self.get_bitfield, self.request_callback, self.piece_callback)
+        await newPeer.accept_from_server(reader, writer, await self.get_bitfield, self.request_callback, self.piece_callback)
 
     async def start(self):
         try:

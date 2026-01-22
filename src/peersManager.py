@@ -41,6 +41,9 @@ class PeersManager:
         async with self._my_bifield_lock:
             return self._my_bitfield
 
+    async def start_server(self):
+        await self._peer_server.start()
+
     async def reannounce_trackers(self):
         if self._torrent is None or self._announcer is None:
             return
