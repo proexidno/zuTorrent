@@ -64,7 +64,7 @@ class Torrent:
                 self._files = []
 
                 for i in range(len(self._files)):
-                    currentFile = torrent[b"info"][b"files"]
+                    currentFile = torrent[b"info"][b"files"][i]
                     currentFile = cast(bencodeDictType, currentFile)
 
                     currLength = cast(
@@ -78,7 +78,7 @@ class Torrent:
                     length += currLength
             elif b"length" in torrent[b"info"].keys():
                 length = cast(bencodeIntType, torrent[b"info"][b"length"])
-                path = [self._name]
+                path = self._name
                 self._files = [torrentFile(path, length)]
             else:
                 raise Exception("Length of torrent was not defined")
