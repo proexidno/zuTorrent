@@ -19,6 +19,9 @@ class PeersManager:
     _announcer: Optional[Announcer] = None
     _peer_id: bytes
 
+    _uploaded: int = 0
+    _downloaded: int = 0
+
     _my_bitfield: bytearray
     _my_bifield_lock: Lock = Lock()
 
@@ -26,7 +29,7 @@ class PeersManager:
 
     def __init__(self) -> None:
         self._peer_id = b'-Zu0002-000000000000'
-        self._peer_server = PeerServer(self._peer_id, self.handle_add_peer, self.get_bitfield, self.handle_peer_request, self.handle_peer_piece)
+        self._peer_server = PeerServer(self._peer_id, self.handle_add_peer, self.handle_peer_request, self.handle_peer_piece)
 
 
     def add_torrent(self, path: str):
@@ -36,8 +39,7 @@ class PeersManager:
 
         self._announcer = Announcer(self._torrent._info_hash, self._peer_id, self._torrent._announce_list)
 
-    @property
-    async def get_bitfield(self):
+    async def get_bitfield(self) -> bytearray:
         async with self._my_bifield_lock:
             return self._my_bitfield
 
@@ -48,7 +50,7 @@ class PeersManager:
         if self._torrent is None or self._announcer is None:
             return
         print("DEBUG: Started announcing to trackers")
-        response = await self._announcer.announce(self._torrent._uploaded, self._torrent._downloaded, self._torrent._length)
+        response = await self._announcer.announce(self._uploaded, self._downloaded, self._torrent._length)
 
         connections: list = []
 
@@ -76,11 +78,9 @@ class PeersManager:
                 if newPeer is None:
                     raise Exception("Torrent is gone unexpextidly")
 
-                connections.append(newPeer.restart(self._my_bitfield, self.handle_peer_request, self.handle_peer_piece)) # This doesnt run untill gather(*connections)
+                connections.append(newPeer.restart(self.handle_peer_request, self.handle_peer_piece)) # This doesnt run untill gather(*connections)
 
-        print(f"Trying to connect to {len(seen_peers)} peers")
         await asyncio.gather(*connections)
-        print("Tried to connect to all peers")
 
         return response
 
@@ -101,7 +101,7 @@ class PeersManager:
 
         async with self._peers_lock:
             if peer not in self._peers:
-                newPeer = Peer(*peer, self._torrent._info_hash, self._peer_id, self._torrent._length, self._torrent._piece_length)
+                newPeer = Peer(*peer, self._torrent, self._peer_id, self.get_bitfield)
                 self._peers[peer] = newPeer
             return self._peers[peer]
 

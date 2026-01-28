@@ -435,7 +435,7 @@ class PeerRequest(Message):
         self._offset = offset
 
         self.message = msgPack(
-            "L", 13, "B", MessageTypes.request.value, "L", self._piece_index, "L", self._offset, "L", 2**14
+            "I", 13, "B", MessageTypes.request.value, "I", self._piece_index, "I", self._offset, "I", 2**14
         )
 
 

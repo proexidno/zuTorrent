@@ -105,19 +105,33 @@ class Announcer:
                     interval: int = debencoded[b"interval"]
                     self._trackers[tracker_index].interval = interval
 
-                    debencoded[b"peers"] = cast(bencodeStrType, debencoded[b"peers"])
-                    if len(debencoded[b"peers"]) < 6:
-                        return tracker_name, []
+                    if type(debencoded[b"peers"]) is list:
+                        debencoded[b"peers"] = cast(bencodeDictType, debencoded[b"peers"])
 
-                    result = []
-                    for i in range(0, len(debencoded[b"peers"]), 6):
-                        i1, i2, i3, i4 = debencoded[b"peers"][i : i + 4]
-                        ip: str = f"{i1}.{i2}.{i3}.{i4}"
+                        result = []
+                        for i in debencoded[b"peers"]:
+                            peer = cast(bencodeDictType, i)
+                            peer[b"ip"] = cast(bencodeStrType, peer[b"ip"])
+                            result.append((peer[b"ip"].decode(), peer[b"port"]))
 
-                        port: int = unpack("!H", debencoded[b"peers"][i + 4 : i + 6])[0]
-                        result.append((ip, port))
+                        return tracker_name, result
+                    elif type(debencoded[b"peers"]) is bytes:
+                        debencoded[b"peers"] = cast(bencodeStrType, debencoded[b"peers"])
 
-                    return tracker_name, result
+                        if len(debencoded[b"peers"]) < 6:
+                            return tracker_name, []
+
+                        result = []
+                        for i in range(0, len(debencoded[b"peers"]), 6):
+                            i1, i2, i3, i4 = debencoded[b"peers"][i : i + 4]
+                            ip: str = f"{i1}.{i2}.{i3}.{i4}"
+
+                            (port,) = unpack("!H", debencoded[b"peers"][i + 4 : i + 6])
+                            result.append((ip, port))
+
+                        return tracker_name, result
+                    else:
+                        raise NotImplementedError("Peers response of tracker is unknown type")
             except (
                 TimeoutError,
                 aiohttp.ClientConnectorDNSError,

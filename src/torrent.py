@@ -6,32 +6,35 @@ from bencodeTypes import (
 )
 from utils import debencode
 from typing import cast, Optional
+from math import ceil
 from hashlib import sha1
 from trackerAnnouncer import Announcer
+from dataclasses import dataclass
 
+@dataclass
+class torrentFile:
+    path: bytes
+    length: int
 
 class Torrent:
 
-    _torrent: Optional[bencodeDictType]
-    _length: bencodeIntType
-    _piece_length: bencodeIntType
-    _info_hash: bencodeStrType
+    _length: int
+    _piece_length: int
+    _info_hash: bytes
     _announce_list: list[list[bytes]] = []
     _announcer: Announcer
+    _piece_count: int
 
-    _uploaded: int
-    _downloaded: int
+    _files: list[torrentFile]
 
     def __init__(self) -> None:
-        self._uploaded = 0
-        self._downloaded = 0
-        self._torrent = None
+        pass
 
     def open(self, path):
         with open(path, "rb") as f:
             r = f.read()
 
-            self._torrent = cast(bencodeDictType, debencode(r))
+            torrent = cast(bencodeDictType, debencode(r))
 
             bencodedInfo = cast(
                 bencodeStrType,
@@ -39,44 +42,58 @@ class Torrent:
             )
             self._info_hash = sha1(bencodedInfo).digest()
 
-            if b"announce-list" in self._torrent.keys():
+            if b"announce-list" in torrent.keys():
                 self._announce_list = cast(
-                    list[list[bencodeStrType]], self._torrent[b"announce-list"]
+                    list[list[bencodeStrType]], torrent[b"announce-list"]
                 )
-            elif b"announce" in self._torrent.keys():
-                announce = cast(bytes, self._torrent[b"announce"])
+            elif b"announce" in torrent.keys():
+                announce = cast(bytes, torrent[b"announce"])
                 self._announce_list = [[announce]]
             else:
                 raise Exception("Announce of torrent was not defined")
 
-            self._torrent[b"info"] = cast(bencodeDictType, self._torrent[b"info"])
+            torrent[b"info"] = cast(bencodeDictType, torrent[b"info"])
+
+            self._name = cast(bencodeStrType, torrent[b"info"][b"name"])
 
             length: bencodeIntType = 0
-            if b"files" in self._torrent[b"info"].keys():
-                self._torrent[b"info"][b"files"] = cast(
-                    bencodeListType, self._torrent[b"info"][b"files"]
+            if b"files" in torrent[b"info"].keys():
+                torrent[b"info"][b"files"] = cast(
+                    bencodeListType, torrent[b"info"][b"files"]
                 )
+                self._files = []
 
-                for i in range(len(self._torrent[b"info"][b"files"])):
-                    currentFile = self._torrent[b"info"][b"files"][i]
+                for i in range(len(self._files)):
+                    currentFile = torrent[b"info"][b"files"]
                     currentFile = cast(bencodeDictType, currentFile)
 
-                    currentFile[b"length"] = cast(
+                    currLength = cast(
                         bencodeIntType, currentFile[b"length"]
                     )
-                    length += currentFile[b"length"]
-            elif b"length" in self._torrent[b"info"].keys():
-                length = cast(bencodeIntType, self._torrent[b"info"][b"length"])
+                    path = b"/".join(cast(
+                        list[bencodeStrType], currentFile[b"length"]
+                    ))
+
+                    self._files.append(torrentFile(path, currLength))
+                    length += currLength
+            elif b"length" in torrent[b"info"].keys():
+                length = cast(bencodeIntType, torrent[b"info"][b"length"])
+                path = [self._name]
+                self._files = [torrentFile(path, length)]
             else:
                 raise Exception("Length of torrent was not defined")
             self._length = length
 
-            if b"piece length" not in self._torrent[b"info"].keys():
+            self._piece_count = ceil(self._length / self._piece_length)
+
+            if b"piece length" not in torrent[b"info"].keys():
                 raise Exception("Piece length of torrent was not defined")
 
             self._piece_length = cast(
-                bencodeIntType, self._torrent[b"info"][b"piece length"]
+                bencodeIntType, torrent[b"info"][b"piece length"]
             )
+
+            self._pieces = cast(bencodeStrType, torrent[b"info"][b"pieces"])
 
         def __hash__(self):
             if not self._info_hash:
