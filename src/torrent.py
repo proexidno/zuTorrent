@@ -5,7 +5,7 @@ from bencodeTypes import (
     bencodeListType,
 )
 from utils import debencode
-from typing import cast, Optional
+from typing import cast
 from math import ceil
 from hashlib import sha1
 from trackerAnnouncer import Announcer

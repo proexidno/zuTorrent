@@ -1,8 +1,5 @@
 from hashlib import sha1
-from typing import cast
 import aiofiles
-import math
-from aiofiles import os
 
 from torrent import Torrent
 
@@ -75,7 +72,7 @@ class FileManager:
     async def scan(self) -> bytearray:
         bitfield = bytearray()
         # piece count + 8 because we want to check more pieces at the end
-        for piece_index in range(0, self._torrent._piece_count + 8, 8)
+        for piece_index in range(0, self._torrent._piece_count + 8, 8):
             byte: int = 0
 
             for i in range(piece_index, piece_index + 8):
