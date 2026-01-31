@@ -314,7 +314,7 @@ class Peer:
 
         mask = (1 << (7 - offset))
 
-        if new_value == 1:
+        if new_value:
             new_byte = self._their_bitfield[bitfield_index] | mask
         else:
             mask ^= 0xFF
@@ -326,7 +326,10 @@ class Peer:
         if not self._peer_interested or self._am_chocking:
             return
 
-        requested_piece: bytes = await request_callback(index, offset, length)
+        requested_piece: Optional[bytes] = await request_callback(index, offset, length)
+
+        if requested_piece is None:
+            return
 
         await self.send_piece(index, offset, requested_piece)
 
@@ -339,9 +342,12 @@ class Peer:
         return_data = await piece_callback(data)
 
         if return_data:
-            self.send_have(return_data)
+            self.send_have(index)
 
     async def check_send_interest(self):
+        if not self._healthy:
+            return
+
         my_bitfield = await self.get_bitfield()
 
         interested = self._am_interested
@@ -361,6 +367,30 @@ class Peer:
             else:
                 self.send_not_interested()
 
+    async def check_send_choke(self):
+        if not self._healthy:
+            return
+
+        my_bitfield = await self.get_bitfield()
+
+        # Instead of checking if we changed state like in interest, we assume that we need to choke
+        choking = True
+
+        for i in range(len(my_bitfield)):
+            my_byte = my_bitfield[i]
+            their_byte = ~self._their_bitfield[i]
+
+            # Only true if they dont have and we have
+            if (my_byte & their_byte) != 0:
+                choking = False
+                break
+
+        if choking != self._am_chocking:
+            if choking:
+                self.send_choke()
+            else:
+                print(self._addr, self._port, "Unchocked")
+                self.send_unchoke()
 
     async def listen_loop(self, request_callback, piece_callback) -> None:
         if not self._healthy:

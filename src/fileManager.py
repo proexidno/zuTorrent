@@ -1,42 +1,23 @@
 from hashlib import sha1
+from math import ceil
+from typing import Optional
 import aiofiles
 
 from torrent import Torrent
 
 class FileManager:
 
-    def __init__(self, torrent: Torrent) -> None:
+    def __init__(self, torrent: Torrent, torrent_root: str) -> None:
         self._torrent: Torrent = torrent
+
+        self._root_path = torrent_root
 
     def check_hash(self, data: bytes, index: int) -> bool:
         right_hash = self._torrent._pieces[index * 20:(index + 1) * 20]
 
-        if len(data) < self._torrent._piece_length:
-            checkData = data + b"\0" * (self._torrent._piece_length - len(data))
-        else:
-            checkData: bytes = data
+        return right_hash == sha1(data).digest()
 
-        if right_hash != sha1(checkData).digest():
-            return False
-        return True
-
-    async def write_piece(self, piece_index: int, data: bytes):
-        return
-        if len(data) > self._torrent._piece_length:
-            return
-
-        if not self.check_hash(data, piece_index):
-            return
-
-        filename = file_info["filename"]
-        async with aiofiles.open(filename, "w+b") as f:
-            await f.seek(piece_index * self._torrent._piece_length)
-            await f.write(data)
-
-    async def read_piece(self, piece_index: int):
-        if piece_index >= self._torrent._piece_count:
-            return
-
+    def get_files_offset(self, piece_index: int) -> tuple[int, int]:
         start = self._torrent._piece_length * piece_index
 
         file_index = 0
@@ -46,13 +27,52 @@ class FileManager:
             file_index += 1
 
         file_offset = piece_index * self._torrent._piece_length - prev_sum
+
+        return file_index, file_offset
+
+    async def write_piece(self, piece_index: int, data: bytes) -> bool:
+        if piece_index >= self._torrent._piece_count:
+            return False
+
+        if not self.check_hash(data, piece_index):
+            return False
+
+        file_index, file_offset = self.get_files_offset(piece_index)
+
+        left = self._torrent._piece_length
+
+        while left > 0 and file_index < len(self._torrent._files):
+            to_write_bytes = min(left, self._torrent._files[file_index].length - file_offset)
+            piece_offset = self._torrent._piece_length - left
+
+            async with aiofiles.open(self._root_path + "/" + self._torrent._files[file_index].path.decode("utf-8"), "wb") as f:
+                await f.seek(file_offset)
+                await f.write(data[piece_offset:piece_offset + to_write_bytes])
+
+            left -= to_write_bytes
+
+            file_offset = 0
+            file_index += 1
+
+        if left > 0:
+            raise IOError("FileManager did not write full piece")
+
+        return True
+
+
+    async def read_piece(self, piece_index: int) -> Optional[bytes]:
+        if piece_index >= self._torrent._piece_count:
+            return
+
+        file_index, file_offset = self.get_files_offset(piece_index)
+
         left = self._torrent._piece_length
         buffer = bytearray()
 
         while left > 0 and file_index < len(self._torrent._files):
-            to_read_bytes = self._torrent._files[file_index].length - file_offset
+            to_read_bytes = min(left, self._torrent._files[file_index].length - file_offset)
 
-            async with aiofiles.open(self._torrent._files[file_index].path, "rb") as f:
+            async with aiofiles.open(self._root_path + "/" + self._torrent._files[file_index].path.decode("utf-8"), "rb") as f:
                 await f.seek(file_offset)
                 data = await f.read(left)
                 if len(data) != to_read_bytes:
@@ -67,21 +87,23 @@ class FileManager:
         if not self.check_hash(bytes(buffer), piece_index):
             return
 
-        return buffer
+        return bytes(buffer)
 
     async def scan(self) -> bytearray:
-        bitfield = bytearray()
-        # piece count + 8 because we want to check more pieces at the end
-        for piece_index in range(0, self._torrent._piece_count + 8, 8):
+        byte_count = ceil(self._torrent._piece_count / 8)
+
+        bitfield = bytearray(byte_count)
+
+        for byte_index in range(byte_count):
             byte: int = 0
 
-            for i in range(piece_index, piece_index + 8):
-                buf = await self.read_piece(piece_index + i)
+            for byte_offset in range(8):
+                buf = await self.read_piece(byte_index * 8 + byte_offset)
                 if buf is None:
                     byte <<= 1
                 else:
                     byte <<= 1
                     byte |= 1
-            bitfield.append(byte)
+            bitfield[byte_index] = byte
 
         return bitfield

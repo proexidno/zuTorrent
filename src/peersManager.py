@@ -1,12 +1,13 @@
 from asyncio.locks import Lock
 from typing import Optional
+from fileManager import FileManager
+from globalVars import MAX_PIECE_LENGTH, MIN_PIECE_LENGTH
 from peer import Peer
 from peerServer import PeerServer
 from torrent import Torrent
 import asyncio
 from trackerAnnouncer import Announcer
 from random import randrange
-from math import ceil
 
 MAX_CONNECTIONS = 1000
 
@@ -32,10 +33,12 @@ class PeersManager:
         self._peer_server = PeerServer(self._peer_id, self.handle_add_peer, self.handle_peer_request, self.handle_peer_piece)
 
 
-    def add_torrent(self, path: str):
+    async def add_torrent(self, path: str, torrent_root: str = "./"):
         self._torrent = Torrent()
         self._torrent.open(path)
-        self._my_bitfield = bytearray(ceil(ceil(self._torrent._length / self._torrent._piece_length) / 8))
+        self._fm = FileManager(self._torrent, torrent_root)
+
+        self._my_bitfield = await self._fm.scan()
 
         self._announcer = Announcer(self._torrent._info_hash, self._peer_id, self._torrent._announce_list)
 
@@ -58,7 +61,7 @@ class PeersManager:
 
         connected_peers = 0
 
-        for tracker, peers in response.items():
+        for _, peers in response.items():
             for peer in peers:
                 if connected_peers >= MAX_CONNECTIONS:
                     break
@@ -105,8 +108,62 @@ class PeersManager:
                 self._peers[peer] = newPeer
             return self._peers[peer]
 
-    async def handle_peer_request(self, index: int, brgin: int, length: int) -> bytes:
-        raise NotImplementedError()
+    async def get_piece(self, index: int) -> bool:
+        if self._torrent is None:
+            return False
 
-    async def handle_peer_piece(self, message_id: int, data: bytes) -> bool:
+        if index >= self._torrent._piece_count:
+            raise IndexError("Bitfield index out of bounds")
+
+        bitfield_index = index // 8
+        offset = index % 8
+
+        mask = (1 << (7 - offset))
+
+        async with self._my_bifield_lock:
+            value = self._my_bitfield[bitfield_index] & mask
+
+        return value != 0
+
+    async def set_piece(self, index: int, new_value: bool=True):
+        if self._torrent is None:
+            return
+
+        if index >= self._torrent._piece_count:
+            raise IndexError("Bitfield index out of bounds")
+
+        bitfield_index = index // 8
+        offset = index % 8
+
+        mask = (1 << (7 - offset))
+
+        if new_value:
+            new_byte = self._my_bitfield[bitfield_index] | mask
+        else:
+            mask ^= 0xFF
+            new_byte = self._my_bitfield[bitfield_index] & mask
+
+        async with self._my_bifield_lock:
+            self._my_bitfield[bitfield_index] = new_byte
+
+    async def handle_peer_request(self, index: int, begin: int, length: int) -> Optional[bytes]:
+        if self._torrent is None:
+            return
+
+        if length > MAX_PIECE_LENGTH or length < MIN_PIECE_LENGTH or self._torrent._piece_length % length != 0:
+            return
+
+        if not await self.get_piece(index):
+            return
+
+        data = await self._fm.read_piece(index)
+
+        if data is None:
+            raise IOError("Piece not found, but in bitfield")
+
+        piece_begin = length * begin
+        return data[piece_begin:piece_begin + length]
+
+
+    async def handle_peer_piece(self, data: bytes) -> bool:
         raise NotImplementedError()

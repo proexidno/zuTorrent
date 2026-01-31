@@ -1,5 +1,6 @@
 from peersManager import PeersManager
 import asyncio
+from fileManager import FileManager
 
 curr_hash: bytes
 

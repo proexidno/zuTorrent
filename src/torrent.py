@@ -84,14 +84,14 @@ class Torrent:
                 raise Exception("Length of torrent was not defined")
             self._length = length
 
-            self._piece_count = ceil(self._length / self._piece_length)
-
             if b"piece length" not in torrent[b"info"].keys():
                 raise Exception("Piece length of torrent was not defined")
 
             self._piece_length = cast(
                 bencodeIntType, torrent[b"info"][b"piece length"]
             )
+
+            self._piece_count = ceil(self._length / self._piece_length)
 
             self._pieces = cast(bencodeStrType, torrent[b"info"][b"pieces"])
 
