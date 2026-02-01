@@ -3,7 +3,6 @@ import asyncio
 from asyncio.exceptions import IncompleteReadError
 from asyncio.streams import StreamReader, StreamWriter
 from asyncio.tasks import Task
-from math import ceil
 from struct import unpack
 from typing import Optional
 from globalVars import BLOCK_LENGTH
@@ -485,12 +484,10 @@ class Peer:
                     create_task(self.cancel_piece(index, offset))
 
                 case udpMessage.MessageTypes.bitfield:
-                    print(length, 1 + self._torrent._bitfield_length)
                     if length != 1 + self._torrent._bitfield_length:
                         raise ValueError("Invalid message length")
 
                     data = await asyncio.wait_for(self._reader.readexactly(self._torrent._bitfield_length), 5)
-                    print(data)
                     self._their_bitfield = bytearray(data)
                     await self.check_send_interest()
 
