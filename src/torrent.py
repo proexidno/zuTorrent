@@ -94,6 +94,8 @@ class Torrent:
 
             self._piece_count = ceil(self._length / self._piece_length)
 
+            self._bitfield_length = ceil(self._piece_count / 8)
+
             self._pieces = cast(bencodeStrType, torrent[b"info"][b"pieces"])
 
         def __hash__(self):

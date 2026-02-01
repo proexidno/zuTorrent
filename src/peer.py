@@ -41,13 +41,12 @@ class Peer:
         self._port = port
 
         self._torrent = torrent
-        self._bitfield_length = ceil(self._torrent._piece_count / 8)
 
         self._peer_id = peer_id
 
         self.get_bitfield = get_bitfield
 
-        self._their_bitfield = bytearray(self._bitfield_length)
+        self._their_bitfield = bytearray(self._torrent._bitfield_length)
 
     def __hash__(self) -> int:
         return hash(self._addr.encode() + bytes(self._port) + self._torrent._info_hash)
@@ -486,10 +485,12 @@ class Peer:
                     create_task(self.cancel_piece(index, offset))
 
                 case udpMessage.MessageTypes.bitfield:
-                    if length != 1 + self._bitfield_length:
+                    print(length, 1 + self._torrent._bitfield_length)
+                    if length != 1 + self._torrent._bitfield_length:
                         raise ValueError("Invalid message length")
 
-                    data = await asyncio.wait_for(self._reader.readexactly(length - 1), 5)
+                    data = await asyncio.wait_for(self._reader.readexactly(self._torrent._bitfield_length), 5)
+                    print(data)
                     self._their_bitfield = bytearray(data)
                     await self.check_send_interest()
 

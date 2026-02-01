@@ -146,7 +146,7 @@ class PeersManager:
         if self._torrent is None:
             return False
 
-        if index >= self._torrent._piece_count:
+        if index >= self._torrent._bitfield_length:
             raise IndexError("Bitfield index out of bounds")
 
         bitfield_index = index // 8
@@ -163,7 +163,7 @@ class PeersManager:
         if self._torrent is None:
             return
 
-        if index >= self._torrent._piece_count:
+        if index >= self._torrent._bitfield_length:
             raise IndexError("Bitfield index out of bounds")
 
         bitfield_index = index // 8
