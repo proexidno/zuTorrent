@@ -72,7 +72,7 @@ class FileManager:
         while left > 0 and file_index < len(self._torrent._files):
             to_read_bytes = min(left, self._torrent._files[file_index].length - file_offset)
 
-            async with aiofiles.open(self._root_path + "/" + self._torrent._files[file_index].path.decode("utf-8"), "rb") as f:
+            async with aiofiles.open(self._root_path + "/" + self._torrent._files[file_index].path, "rb") as f:
                 await f.seek(file_offset)
                 data = await f.read(left)
                 if len(data) != to_read_bytes:
