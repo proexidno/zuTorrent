@@ -18,7 +18,7 @@ class PeerServer:
     async def _accept(self, reader: StreamReader, writer: StreamWriter):
         peer = writer.get_extra_info("peername")
 
-        newPeer: Peer | None = await self.add_peer(peer)
+        newPeer: Optional[Peer] = await self.add_peer(peer)
         if newPeer is None:
             writer.close()
             try:

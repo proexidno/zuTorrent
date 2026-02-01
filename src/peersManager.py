@@ -96,7 +96,7 @@ class PeersManager:
         if self._torrent is None:
             return
 
-        if self.get_piece(index):
+        if await self.get_piece(index):
             return
 
         async with self._blocks_pieces_lock:
@@ -216,8 +216,9 @@ class PeersManager:
 
             # Default case
             if (index < self._torrent._piece_count - 1 and piece_length == self._torrent._piece_length) \
-                or (index == self._torrent._piece_count and piece_length == self._torrent._length % self._torrent._piece_length): # Last piece case
+                or (index == self._torrent._piece_count - 1 and piece_length == self._torrent._length % self._torrent._piece_length): # Last piece case
                 need_to_write = True
+                print(need_to_write)
 
             if need_to_write:
                 buf = b"".join(self._blocks_pieces[index])

@@ -127,9 +127,7 @@ class TrackerConnectRequest(Message):
         if len(packet) < 16:
             raise ValueError("Unexpected length of packet")
 
-        (action,) = unpack('!L', packet[:4])
-        (transction_id,) = unpack('!L', packet[4:8])
-        (connection_id,) = unpack('!Q', packet[8:16])
+        (action,transction_id,connection_id,) = unpack('!LLQ', packet[:4])
 
         if self._transaction_id != transction_id:
             raise ValueError("Transacition id doesnt match")
@@ -238,8 +236,7 @@ class TrackerAnnounceRequest(Message):
         if len(packet) < 20:
             raise ValueError("Unexpected length of packet")
 
-        (action,) = unpack('!L', packet[:4])
-        (transction_id,) = unpack('!L', packet[4:8])
+        (action,transction_id,) = unpack('!LL', packet[:8])
 
         if self._transaction_id != transction_id:
             raise ValueError("Transacition id doesnt match")

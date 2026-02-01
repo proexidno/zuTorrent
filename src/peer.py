@@ -471,7 +471,7 @@ class Peer:
                         raise ValueError("Invalid message length")
 
                     data = await asyncio.wait_for(self._reader.readexactly(length - 1), 5)
-                    (index, begin, length,) = unpack("!L", data[:12])
+                    (index, begin, length,) = unpack("!LLL", data[:12])
                     create_task(self.handle_request(index, begin, length, request_callback))
 
                 case udpMessage.MessageTypes.cancel:
@@ -479,7 +479,7 @@ class Peer:
                         raise ValueError("Invalid message length")
 
                     data = await asyncio.wait_for(self._reader.readexactly(length - 1), 5)
-                    (index, offset,) = unpack("!L", data[:8])
+                    (index, offset,) = unpack("!LL", data[:8])
 
                     create_task(self.cancel_piece(index, offset))
 
@@ -496,7 +496,7 @@ class Peer:
                         raise ValueError("Invalid message length")
 
                     data = await asyncio.wait_for(self._reader.readexactly(8), 5)
-                    (index, begin,) = unpack("!L", data[:8])
+                    (index, begin,) = unpack("!LL", data[:8])
                     piece = await asyncio.wait_for(self._reader.readexactly(length - 9), 5)
                     await self.handle_piece(index, begin, piece, piece_callback)
                     await self.check_send_interest()
