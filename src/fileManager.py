@@ -45,7 +45,7 @@ class FileManager:
             to_write_bytes = min(left, self._torrent._files[file_index].length - file_offset)
             piece_offset = self._torrent._piece_length - left
 
-            async with aiofiles.open(self._root_path + "/" + self._torrent._files[file_index].path.decode("utf-8"), "wb") as f:
+            async with aiofiles.open(self._root_path + "/" + self._torrent._files[file_index].path, "wb") as f:
                 await f.seek(file_offset)
                 await f.write(data[piece_offset:piece_offset + to_write_bytes])
 

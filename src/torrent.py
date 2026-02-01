@@ -13,7 +13,7 @@ from dataclasses import dataclass
 
 @dataclass
 class torrentFile:
-    path: bytes
+    path: str
     length: int
 
 class Torrent:
@@ -74,7 +74,7 @@ class Torrent:
                         list[bencodeStrType], currentFile[b"length"]
                     ))
 
-                    self._files.append(torrentFile(path, currLength))
+                    self._files.append(torrentFile(path.decode('utf-8'), currLength))
                     length += currLength
             elif b"length" in torrent[b"info"].keys():
                 length = cast(bencodeIntType, torrent[b"info"][b"length"])

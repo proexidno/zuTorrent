@@ -472,7 +472,7 @@ class PeerPiece(Message):
             self._piece_index,
             "L",
             self._offset,
-            "{}s",
+            "s",
             block,
         )
 
