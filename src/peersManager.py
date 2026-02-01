@@ -1,7 +1,7 @@
 from asyncio.locks import Lock
 from typing import Optional
 from fileManager import FileManager
-from globalVars import MAX_PIECE_LENGTH, MIN_PIECE_LENGTH
+from globalVars import MAX_PIECE_LENGTH, MIN_PIECE_LENGTH, PIECE_LENGTH
 from peer import Peer
 from peerServer import PeerServer
 from torrent import Torrent
@@ -25,6 +25,9 @@ class PeersManager:
 
     _my_bitfield: bytearray
     _my_bifield_lock: Lock = Lock()
+
+    _blocks_pieces: dict[int, list[bytes]] = dict()
+    _blocks_pieces_lock: Lock = Lock()
 
     _peer_server: PeerServer
 
@@ -87,11 +90,40 @@ class PeersManager:
 
         return response
 
+    async def request_piece_from_peer(self, peer: Peer, index: int, offset: int):
+        if self._torrent is None:
+            return
+
+        if self.get_piece(index):
+            return
+
+        async with self._blocks_pieces_lock:
+            if index not in self._blocks_pieces:
+                self._blocks_pieces[index] = [b""] * self._torrent._piece_count
+        await peer.send_request(index, offset)
+
     async def request_piece_from_all_peers(self, index: int, offset: int):
+        if self._torrent is None:
+            return
+
+        if self.get_piece(index):
+            return
+
+        async with self._blocks_pieces_lock:
+            if index not in self._blocks_pieces:
+                self._blocks_pieces[index] = [b""] * self._torrent._piece_count
+
         tasks = []
         async with self._peers_lock:
             for peer in self._peers.values():
                 tasks.append(peer.send_request(index, offset))
+        await asyncio.gather(*tasks)
+
+    async def send_have(self, index):
+        tasks = []
+        async with self._peers_lock:
+            for peer in self._peers.values():
+                tasks.append(peer.send_have(index))
         await asyncio.gather(*tasks)
 
     def cancel_peer_loops(self):
@@ -165,5 +197,37 @@ class PeersManager:
         return data[piece_begin:piece_begin + length]
 
 
-    async def handle_peer_piece(self, data: bytes) -> bool:
-        raise NotImplementedError()
+    async def handle_peer_piece(self, index: int, offset: int, data: bytes) -> None:
+        if self._torrent is None:
+            return
+
+        need_to_write = False
+        buf = b""
+
+        async with self._blocks_pieces_lock:
+            self._blocks_pieces[index][offset] = data
+
+            piece_length = 0
+
+            for block in self._blocks_pieces[index]:
+                piece_length += len(block)
+
+            # Default case
+            if (index < self._torrent._piece_count - 1 and piece_length == self._torrent._piece_length) \
+                or (index == self._torrent._piece_count and piece_length == self._torrent._length % self._torrent._piece_length): # Last piece case
+                need_to_write = True
+
+            if need_to_write:
+                buf = b"".join(self._blocks_pieces[index])
+
+                del self._blocks_pieces[index]
+
+        if need_to_write:
+            error = await self._fm.write_piece(index, buf)
+
+            if error:
+                return
+
+            await self.set_piece(index)
+
+            await self.send_have(index)
