@@ -33,7 +33,7 @@ class PeersManager:
     _peer_server: PeerServer
 
     def __init__(self) -> None:
-        self._peer_id = b'-Zu0003-000000000000'
+        self._peer_id = b'-Zu0004-000000000000'
         self._peer_server = PeerServer(self._peer_id, self.handle_add_peer, self.handle_peer_request, self.handle_peer_piece)
 
 
