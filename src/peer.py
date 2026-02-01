@@ -37,21 +37,20 @@ class Peer:
     _running_pieces_lock: Lock = Lock()
 
     def __init__(self, addr: str, port: int, torrent: Torrent, peer_id: bytes, get_bitfield) -> None:
-        self._info_hash = torrent._info_hash
-        self._peer_id = peer_id
-        self._torrent_length = torrent._length
-        self._piece_length = torrent._piece_length
-        self._piece_count = torrent._piece_count
-        self._bitfield_length = ceil(self._piece_count / 8)
-        self._their_bitfield = bytearray(self._bitfield_length)
-
-        self.get_bitfield = get_bitfield
-
         self._addr = addr
         self._port = port
 
+        self._torrent = torrent
+        self._bitfield_length = ceil(self._torrent._piece_count / 8)
+
+        self._peer_id = peer_id
+
+        self.get_bitfield = get_bitfield
+
+        self._their_bitfield = bytearray(self._bitfield_length)
+
     def __hash__(self) -> int:
-        return hash(self._addr.encode() + bytes(self._port) + self._info_hash)
+        return hash(self._addr.encode() + bytes(self._port) + self._torrent._info_hash)
 
     async def restart(self, request_callback, piece_callback) -> None:
         if self._healthy:
@@ -145,7 +144,7 @@ class Peer:
             return
 
         try:
-            message = udpMessage.PeerHandshake(self._info_hash, self._peer_id)
+            message = udpMessage.PeerHandshake(self._torrent._info_hash, self._peer_id)
             packet = message.to_bytes()
 
             await self.send_message(packet)
@@ -239,7 +238,7 @@ class Peer:
 
         key = (index, offset)
         async with self._running_requests_lock:
-            if key not in self._running_pieces:
+            if key not in self._running_requests:
                 message = udpMessage.PeerRequest(index, offset)
                 packet = message.to_bytes()
 
@@ -264,26 +263,20 @@ class Peer:
         if not self._healthy or self._writer is None:
             return
 
-        key = (index, offset)
-        async with self._running_pieces_lock:
-            if key not in self._running_pieces:
-                message = udpMessage.PeerCancel(index, offset)
-                packet = message.to_bytes()
+        message = udpMessage.PeerCancel(index, offset)
+        packet = message.to_bytes()
 
-                create_task(self.send_message(packet))
-
-    def send_port(self):
-        raise NotImplementedError()
-
-    async def cancel_request(self, index: int, offset: int):
         async with self._running_requests_lock:
             key = (index, offset)
 
             if key in self._running_requests:
-                create_task(self.send_cancel(index, offset)) # We could do this only because TCP orders packets
+                create_task(self.send_message(packet)) # We could do this only because TCP orders packets
 
                 self._running_requests[key].cancel()
                 del self._running_requests[key]
+
+    def send_port(self):
+        raise NotImplementedError()
 
     async def cancel_piece(self, index: int, offset: int):
         async with self._running_pieces_lock:
@@ -294,7 +287,7 @@ class Peer:
                 del self._running_pieces[key]
 
     def get_their_piece(self, index: int) -> bool:
-        if index >= self._piece_count:
+        if index >= self._torrent._piece_count:
             raise IndexError("Bitfield index out of bounds")
 
         bitfield_index = index // 8
@@ -306,7 +299,7 @@ class Peer:
         return value != 0
 
     def set_their_piece(self, index: int, new_value: bool=True):
-        if index >= self._piece_count:
+        if index >= self._torrent._piece_count:
             raise IndexError("Bitfield index out of bounds")
 
         bitfield_index = index // 8
@@ -333,16 +326,12 @@ class Peer:
 
         await self.send_piece(index, offset, requested_piece)
 
-    async def handle_piece(self, data: bytes, piece_callback):
+    async def handle_piece(self, index: int, begin: int, data: bytes, piece_callback):
         # TODO: Might be broken check because _am_interested or _peer_choking could change after request
         if not self._am_interested or self._peer_choking:
             return
 
-        # TODO:
-        return_data = await piece_callback(data)
-
-        if return_data:
-            self.send_have(index)
+        create_task(piece_callback(index, begin, data))
 
     async def check_send_interest(self):
         if not self._healthy:
@@ -505,11 +494,13 @@ class Peer:
                     await self.check_send_interest()
 
                 case udpMessage.MessageTypes.piece:
-                    if length != 9 + PIECE_LENGTH:
+                    if length > 9 + PIECE_LENGTH:
                         raise ValueError("Invalid message length")
 
-                    data = await asyncio.wait_for(self._reader.readexactly(length - 1), 5)
-                    await self.handle_piece(data, piece_callback)
+                    data = await asyncio.wait_for(self._reader.readexactly(8), 5)
+                    (index, begin,) = unpack("!L", data[:8])
+                    piece = await asyncio.wait_for(self._reader.readexactly(length - 9), 5)
+                    await self.handle_piece(index, begin, piece, piece_callback)
                     await self.check_send_interest()
 
                 case udpMessage.MessageTypes.port:
