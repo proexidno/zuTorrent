@@ -6,7 +6,7 @@ from asyncio.tasks import Task
 from math import ceil
 from struct import unpack
 from typing import Optional
-from globalVars import PIECE_LENGTH
+from globalVars import BLOCK_LENGTH
 import udpMessage
 from torrent import Torrent
 
@@ -494,7 +494,7 @@ class Peer:
                     await self.check_send_interest()
 
                 case udpMessage.MessageTypes.piece:
-                    if length > 9 + PIECE_LENGTH:
+                    if length > 9 + BLOCK_LENGTH:
                         raise ValueError("Invalid message length")
 
                     data = await asyncio.wait_for(self._reader.readexactly(8), 5)

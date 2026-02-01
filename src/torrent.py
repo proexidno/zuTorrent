@@ -10,10 +10,11 @@ from math import ceil
 from hashlib import sha1
 from trackerAnnouncer import Announcer
 from dataclasses import dataclass
+from pathlib import Path
 
 @dataclass
 class torrentFile:
-    path: str
+    path: Path
     length: int
 
 class Torrent:
@@ -74,12 +75,12 @@ class Torrent:
                         list[bencodeStrType], currentFile[b"length"]
                     ))
 
-                    self._files.append(torrentFile(path.decode('utf-8'), currLength))
+                    self._files.append(torrentFile(Path(path.decode('utf-8')), currLength))
                     length += currLength
             elif b"length" in torrent[b"info"].keys():
                 length = cast(bencodeIntType, torrent[b"info"][b"length"])
                 path = self._name
-                self._files = [torrentFile(path, length)]
+                self._files = [torrentFile(Path(path.decode("utf-8")), length)]
             else:
                 raise Exception("Length of torrent was not defined")
             self._length = length

@@ -1,13 +1,14 @@
 from asyncio.locks import Lock
 from typing import Optional
 from fileManager import FileManager
-from globalVars import MAX_PIECE_LENGTH, MIN_PIECE_LENGTH, PIECE_LENGTH
+from globalVars import BLOCK_LENGTH, MAX_BLOCK_LENGTH, MIN_BLOCK_LENGTH, PORT
 from peer import Peer
 from peerServer import PeerServer
 from torrent import Torrent
 import asyncio
 from trackerAnnouncer import Announcer
 from random import randrange
+from pathlib import Path
 
 MAX_CONNECTIONS = 1000
 
@@ -39,7 +40,7 @@ class PeersManager:
     async def add_torrent(self, path: str, torrent_root: str = "./"):
         self._torrent = Torrent()
         self._torrent.open(path)
-        self._fm = FileManager(self._torrent, torrent_root)
+        self._fm = FileManager(self._torrent, Path(torrent_root))
 
         self._my_bitfield = await self._fm.scan()
 
@@ -51,6 +52,7 @@ class PeersManager:
 
     async def start_server(self):
         await self._peer_server.start()
+        print("TCP server started on port", PORT)
 
     async def reannounce_trackers(self):
         if self._torrent is None or self._announcer is None:
@@ -99,7 +101,7 @@ class PeersManager:
 
         async with self._blocks_pieces_lock:
             if index not in self._blocks_pieces:
-                self._blocks_pieces[index] = [b""] * self._torrent._piece_count
+                self._blocks_pieces[index] = [b""] * (self._torrent._piece_length // BLOCK_LENGTH)
         await peer.send_request(index, offset)
 
     async def request_piece_from_all_peers(self, index: int, offset: int):
@@ -111,7 +113,7 @@ class PeersManager:
 
         async with self._blocks_pieces_lock:
             if index not in self._blocks_pieces:
-                self._blocks_pieces[index] = [b""] * self._torrent._piece_count
+                self._blocks_pieces[index] = [b""] * (self._torrent._piece_length // BLOCK_LENGTH)
 
         tasks = []
         async with self._peers_lock:
@@ -182,7 +184,7 @@ class PeersManager:
         if self._torrent is None:
             return
 
-        if length > MAX_PIECE_LENGTH or length < MIN_PIECE_LENGTH or self._torrent._piece_length % length != 0:
+        if length > MAX_BLOCK_LENGTH or length < MIN_BLOCK_LENGTH or self._torrent._piece_length % length != 0:
             return
 
         if not await self.get_piece(index):

@@ -1,5 +1,6 @@
 from hashlib import sha1
 from math import ceil
+from pathlib import Path
 from typing import Optional
 import aiofiles
 
@@ -7,7 +8,7 @@ from torrent import Torrent
 
 class FileManager:
 
-    def __init__(self, torrent: Torrent, torrent_root: str) -> None:
+    def __init__(self, torrent: Torrent, torrent_root: Path) -> None:
         self._torrent: Torrent = torrent
 
         self._root_path = torrent_root
@@ -45,7 +46,7 @@ class FileManager:
             to_write_bytes = min(left, self._torrent._files[file_index].length - file_offset)
             piece_offset = self._torrent._piece_length - left
 
-            async with aiofiles.open(self._root_path + "/" + self._torrent._files[file_index].path, "wb") as f:
+            async with aiofiles.open(self._root_path / self._torrent._files[file_index].path, "wb") as f:
                 await f.seek(file_offset)
                 await f.write(data[piece_offset:piece_offset + to_write_bytes])
 
@@ -72,12 +73,15 @@ class FileManager:
         while left > 0 and file_index < len(self._torrent._files):
             to_read_bytes = min(left, self._torrent._files[file_index].length - file_offset)
 
-            async with aiofiles.open(self._root_path + "/" + self._torrent._files[file_index].path, "rb") as f:
-                await f.seek(file_offset)
-                data = await f.read(left)
-                if len(data) != to_read_bytes:
-                    return
-                buffer.extend(data)
+            try:
+                async with aiofiles.open(self._root_path / self._torrent._files[file_index].path, "rb") as f:
+                    await f.seek(file_offset)
+                    data = await f.read(left)
+                    if len(data) != to_read_bytes:
+                        return
+                    buffer.extend(data)
+            except FileNotFoundError:
+                return
 
             left -= to_read_bytes
 
