@@ -151,22 +151,3 @@ class Cache:
     async def dump_cache(self):
         for cache_index in self._cache_map.values():
             await self.dump_cahce_entry(cache_index)
-
-
-# There won't be the case when read -> write
-# There will be cases where read -> dump
-# could be cases where write -> read or write -> dump
-
-# When trying to access the cache
-# check if piece_index in cache_map, it is in cache map and we can read
-# Also check pending_changes, where every new piece_index is stored (if it is in dict, we await for future)
-# if it is not, we need to find the victim first, then remove from cache_map and add to pending_cahnges
-# replace victim with new cache entry, add to cache_map and result future in new cache entry's piece_index
-
-# read operation: check cache_map, if it has the piece_index, read from cache the data
-# if it is not, but there is piece_index in pending_changes, await for future, get the cache index and read from cache
-# if it is not in cache_map or pending_changes, find_victim, replace_victim, lock read lock, read, release read lock(read lock is based on the )
-
-# write operation: we dont need to check for pending_changes because if we write, we always use piece_index for the first time (no reads or dumps to it before)
-# we dont need to check for cache_map same point as pending_changes
-# if it is not in cache_map, lock cache_map, remove cache_map with victim_index, release cache_map, add future to pending_changes, replace victim, lock cache_map, add in cache_map, release cache_map, write, result future into victim_index
