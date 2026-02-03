@@ -1,5 +1,6 @@
 from asyncio.locks import Lock
 from typing import Optional
+from cache import Cache
 from fileManager import FileManager
 from globalVars import BLOCK_LENGTH, MAX_BLOCK_LENGTH, MIN_BLOCK_LENGTH, PORT
 from peer import Peer
@@ -8,9 +9,9 @@ from torrent import Torrent
 import asyncio
 from trackerAnnouncer import Announcer
 from random import randrange
-from pathlib import Path
 
 MAX_CONNECTIONS = 1000
+
 
 class PeersManager:
 
@@ -33,18 +34,24 @@ class PeersManager:
     _peer_server: PeerServer
 
     def __init__(self) -> None:
-        self._peer_id = b'-Zu0004-000000000000'
-        self._peer_server = PeerServer(self._peer_id, self.handle_add_peer, self.handle_peer_request, self.handle_peer_piece)
-
+        self._peer_id = b"-Zu0004-000000000000"
+        self._peer_server = PeerServer(
+            self._peer_id,
+            self.handle_add_peer,
+            self.handle_peer_request,
+            self.handle_peer_piece,
+        )
 
     async def add_torrent(self, path: str, torrent_root: str = "./"):
         self._torrent = Torrent()
         self._torrent.open(path)
-        self._fm = FileManager(self._torrent, Path(torrent_root))
+        self._fm = Cache(self._torrent, torrent_root)
 
         self._my_bitfield = await self._fm.scan()
 
-        self._announcer = Announcer(self._torrent._info_hash, self._peer_id, self._torrent._announce_list)
+        self._announcer = Announcer(
+            self._torrent._info_hash, self._peer_id, self._torrent._announce_list
+        )
 
     async def get_bitfield(self) -> bytearray:
         async with self._my_bifield_lock:
@@ -58,7 +65,9 @@ class PeersManager:
         if self._torrent is None or self._announcer is None:
             return
         print("DEBUG: Started announcing to trackers")
-        response = await self._announcer.announce(self._uploaded, self._downloaded, self._torrent._length)
+        response = await self._announcer.announce(
+            self._uploaded, self._downloaded, self._torrent._length
+        )
 
         connections: list = []
 
@@ -86,7 +95,9 @@ class PeersManager:
                 if newPeer is None:
                     raise Exception("Torrent is gone unexpextidly")
 
-                connections.append(newPeer.restart(self.handle_peer_request, self.handle_peer_piece)) # This doesnt run untill gather(*connections)
+                connections.append(
+                    newPeer.restart(self.handle_peer_request, self.handle_peer_piece)
+                )  # This doesnt run untill gather(*connections)
 
         await asyncio.gather(*connections)
 
@@ -101,7 +112,9 @@ class PeersManager:
 
         async with self._blocks_pieces_lock:
             if index not in self._blocks_pieces:
-                self._blocks_pieces[index] = [b""] * (self._torrent._piece_length // BLOCK_LENGTH)
+                self._blocks_pieces[index] = [b""] * (
+                    self._torrent._piece_length // BLOCK_LENGTH
+                )
         await peer.send_request(index, offset)
 
     async def request_piece_from_all_peers(self, index: int, offset: int):
@@ -113,7 +126,9 @@ class PeersManager:
 
         async with self._blocks_pieces_lock:
             if index not in self._blocks_pieces:
-                self._blocks_pieces[index] = [b""] * (self._torrent._piece_length // BLOCK_LENGTH)
+                self._blocks_pieces[index] = [b""] * (
+                    self._torrent._piece_length // BLOCK_LENGTH
+                )
 
         tasks = []
         async with self._peers_lock:
@@ -152,14 +167,14 @@ class PeersManager:
         bitfield_index = index // 8
         offset = index % 8
 
-        mask = (1 << (7 - offset))
+        mask = 1 << (7 - offset)
 
         async with self._my_bifield_lock:
             value = self._my_bitfield[bitfield_index] & mask
 
         return value != 0
 
-    async def set_piece(self, index: int, new_value: bool=True):
+    async def set_piece(self, index: int, new_value: bool = True):
         if self._torrent is None:
             return
 
@@ -169,7 +184,7 @@ class PeersManager:
         bitfield_index = index // 8
         offset = index % 8
 
-        mask = (1 << (7 - offset))
+        mask = 1 << (7 - offset)
 
         if new_value:
             new_byte = self._my_bitfield[bitfield_index] | mask
@@ -180,11 +195,17 @@ class PeersManager:
         async with self._my_bifield_lock:
             self._my_bitfield[bitfield_index] = new_byte
 
-    async def handle_peer_request(self, index: int, begin: int, length: int) -> Optional[bytes]:
+    async def handle_peer_request(
+        self, index: int, begin: int, length: int
+    ) -> Optional[bytes]:
         if self._torrent is None:
             return
 
-        if length > MAX_BLOCK_LENGTH or length < MIN_BLOCK_LENGTH or self._torrent._piece_length % length != 0:
+        if (
+            length > MAX_BLOCK_LENGTH
+            or length < MIN_BLOCK_LENGTH
+            or self._torrent._piece_length % length != 0
+        ):
             return
 
         if not await self.get_piece(index):
@@ -196,8 +217,7 @@ class PeersManager:
             raise IOError("Piece not found, but in bitfield")
 
         piece_begin = length * begin
-        return data[piece_begin:piece_begin + length]
-
+        return data[piece_begin : piece_begin + length]
 
     async def handle_peer_piece(self, index: int, offset: int, data: bytes) -> None:
         if self._torrent is None:
@@ -215,8 +235,13 @@ class PeersManager:
                 piece_length += len(block)
 
             # Default case
-            if (index < self._torrent._piece_count - 1 and piece_length == self._torrent._piece_length) \
-                or (index == self._torrent._piece_count - 1 and piece_length == self._torrent._length % self._torrent._piece_length): # Last piece case
+            if (
+                index < self._torrent._piece_count - 1
+                and piece_length == self._torrent._piece_length
+            ) or (
+                index == self._torrent._piece_count - 1
+                and piece_length == self._torrent._length % self._torrent._piece_length
+            ):  # Last piece case
                 need_to_write = True
                 print(need_to_write)
 
@@ -226,10 +251,10 @@ class PeersManager:
                 del self._blocks_pieces[index]
 
         if need_to_write:
-            error = await self._fm.write_piece(index, buf)
+            succesful = await self._fm.write_piece(index, buf)
 
-            if error:
-                return
+            if not succesful:
+                raise IOError("Unsuccesful write")
 
             await self.set_piece(index)
 
