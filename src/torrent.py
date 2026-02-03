@@ -12,10 +12,12 @@ from trackerAnnouncer import Announcer
 from dataclasses import dataclass
 from pathlib import Path
 
+
 @dataclass
 class torrentFile:
     path: Path
     length: int
+
 
 class Torrent:
 
@@ -68,14 +70,12 @@ class Torrent:
                     currentFile = torrent[b"info"][b"files"][i]
                     currentFile = cast(bencodeDictType, currentFile)
 
-                    currLength = cast(
-                        bencodeIntType, currentFile[b"length"]
-                    )
-                    path = b"/".join(cast(
-                        list[bencodeStrType], currentFile[b"length"]
-                    ))
+                    currLength = cast(bencodeIntType, currentFile[b"length"])
+                    path = b"/".join(cast(list[bencodeStrType], currentFile[b"length"]))
 
-                    self._files.append(torrentFile(Path(path.decode('utf-8')), currLength))
+                    self._files.append(
+                        torrentFile(Path(path.decode("utf-8")), currLength)
+                    )
                     length += currLength
             elif b"length" in torrent[b"info"].keys():
                 length = cast(bencodeIntType, torrent[b"info"][b"length"])
@@ -88,9 +88,7 @@ class Torrent:
             if b"piece length" not in torrent[b"info"].keys():
                 raise Exception("Piece length of torrent was not defined")
 
-            self._piece_length = cast(
-                bencodeIntType, torrent[b"info"][b"piece length"]
-            )
+            self._piece_length = cast(bencodeIntType, torrent[b"info"][b"piece length"])
 
             self._piece_count = ceil(self._length / self._piece_length)
 

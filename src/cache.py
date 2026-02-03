@@ -1,5 +1,5 @@
 from asyncio import Future, Lock, gather
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 from fileManager import FileManager
@@ -8,19 +8,18 @@ from torrent import Torrent
 
 @dataclass
 class CacheMeta:
-    piece_index: int
-    dirty: bool
-    used: bool = True
+    piece_index: int = 0
+    dirty: bool = False
+    used: bool = False
     used_times: int = 1
     pin_count: int = 0
-    read_lock: Lock = Lock()  # waiting for all reads to end
-    meta_lock: Lock = Lock()  # for metadata changes
+    meta_lock: Lock = field(default_factory=Lock)  # for metadata changes
 
 
 @dataclass
 class CacheEntry:
     data: bytes
-    cache_meta: CacheMeta = CacheMeta(0, False, False)
+    cache_meta: CacheMeta = field(default_factory=CacheMeta)
 
 
 class Cache:
@@ -111,9 +110,9 @@ class Cache:
             self._pending_changes[piece_index].set_result(victim_index)
             del self._pending_changes[piece_index]
             self._cache_map[piece_index] = victim_index
-            return self._cache[victim_index]
+            return self._cache[victim_index].data
 
-    async def read(self, piece_index: int):
+    async def read(self, piece_index: int) -> bytes:
         change_waiter: Optional[Future] = None
         async with self._cache_index_lock:
             if piece_index in self._cache_map:
@@ -138,11 +137,11 @@ class Cache:
 
         return await self.set_cache_entry(data, False, victim_index, piece_index)
 
-    async def write(self, piece_index: int, data: bytes):
+    async def write(self, piece_index: int, data: bytes) -> None:
         # If we try to write to file it is given that we didn't have a piece yet
         victim_index = await self.find_dump_cache_entry(piece_index)
 
-        return await self.set_cache_entry(data, True, victim_index, piece_index)
+        await self.set_cache_entry(data, True, victim_index, piece_index)
 
     async def scan(self) -> bytearray:
         await self.dump_cache()

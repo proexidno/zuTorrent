@@ -12,7 +12,6 @@ from utils import debencode
 from globalVars import PORT
 from socket import gaierror
 
-
 """
 Class to get list of peers from annoce_list
 """
@@ -48,7 +47,9 @@ class Announcer:
 
         self._loop = asyncio.get_event_loop()
 
-    async def announce(self, uploaded: int, downloaded: int, left: int) -> dict[str, list[tuple[str, int]]]:
+    async def announce(
+        self, uploaded: int, downloaded: int, left: int
+    ) -> dict[str, list[tuple[str, int]]]:
         tasks = []
 
         for i in range(len(self._trackers)):
@@ -106,7 +107,9 @@ class Announcer:
                     self._trackers[tracker_index].interval = interval
 
                     if type(debencoded[b"peers"]) is list:
-                        debencoded[b"peers"] = cast(bencodeDictType, debencoded[b"peers"])
+                        debencoded[b"peers"] = cast(
+                            bencodeDictType, debencoded[b"peers"]
+                        )
 
                         result = []
                         for i in debencoded[b"peers"]:
@@ -116,7 +119,9 @@ class Announcer:
 
                         return tracker_name, result
                     elif type(debencoded[b"peers"]) is bytes:
-                        debencoded[b"peers"] = cast(bencodeStrType, debencoded[b"peers"])
+                        debencoded[b"peers"] = cast(
+                            bencodeStrType, debencoded[b"peers"]
+                        )
 
                         if len(debencoded[b"peers"]) < 6:
                             return tracker_name, []
@@ -131,7 +136,9 @@ class Announcer:
 
                         return tracker_name, result
                     else:
-                        raise NotImplementedError("Peers response of tracker is unknown type")
+                        raise NotImplementedError(
+                            "Peers response of tracker is unknown type"
+                        )
             except (
                 TimeoutError,
                 aiohttp.ClientConnectorDNSError,

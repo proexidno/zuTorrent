@@ -1,7 +1,6 @@
 from asyncio.locks import Lock
 from typing import Optional
 from cache import Cache
-from fileManager import FileManager
 from globalVars import BLOCK_LENGTH, MAX_BLOCK_LENGTH, MIN_BLOCK_LENGTH, PORT
 from peer import Peer
 from peerServer import PeerServer
@@ -45,9 +44,9 @@ class PeersManager:
     async def add_torrent(self, path: str, torrent_root: str = "./"):
         self._torrent = Torrent()
         self._torrent.open(path)
-        self._fm = Cache(self._torrent, torrent_root)
+        self._cache = Cache(self._torrent, torrent_root)
 
-        self._my_bitfield = await self._fm.scan()
+        self._my_bitfield = await self._cache.scan()
 
         self._announcer = Announcer(
             self._torrent._info_hash, self._peer_id, self._torrent._announce_list
@@ -211,7 +210,7 @@ class PeersManager:
         if not await self.get_piece(index):
             return
 
-        data = await self._fm.read_piece(index)
+        data = await self._cache.read(index)
 
         if data is None:
             raise IOError("Piece not found, but in bitfield")
@@ -251,10 +250,7 @@ class PeersManager:
                 del self._blocks_pieces[index]
 
         if need_to_write:
-            succesful = await self._fm.write_piece(index, buf)
-
-            if not succesful:
-                raise IOError("Unsuccesful write")
+            await self._cache.write(index, buf)
 
             await self.set_piece(index)
 

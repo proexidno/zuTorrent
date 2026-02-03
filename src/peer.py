@@ -35,7 +35,9 @@ class Peer:
     _running_pieces: dict[tuple[int, int], Task] = dict()
     _running_pieces_lock: Lock = Lock()
 
-    def __init__(self, addr: str, port: int, torrent: Torrent, peer_id: bytes, get_bitfield) -> None:
+    def __init__(
+        self, addr: str, port: int, torrent: Torrent, peer_id: bytes, get_bitfield
+    ) -> None:
         self._addr = addr
         self._port = port
 
@@ -74,7 +76,13 @@ class Peer:
 
         self._loop = create_task(self.listen_loop(request_callback, piece_callback))
 
-    async def accept_from_server(self, reader: StreamReader, writer: StreamWriter, request_callback, piece_callback):
+    async def accept_from_server(
+        self,
+        reader: StreamReader,
+        writer: StreamWriter,
+        request_callback,
+        piece_callback,
+    ):
         self._am_chocking = True
         self._am_interested = False
         self._peer_choking = True
@@ -98,6 +106,7 @@ class Peer:
             await self.close_connection()
             return
         self._loop = create_task(self.listen_loop(request_callback, piece_callback))
+        self.send_unchoke()
 
     def cancel_loop(self):
         if self._loop is None:
@@ -123,7 +132,9 @@ class Peer:
     async def connect(self) -> None:
         self._healthy = True
         try:
-            self._reader, self._writer = await asyncio.wait_for(asyncio.open_connection(self._addr, self._port), 10)
+            self._reader, self._writer = await asyncio.wait_for(
+                asyncio.open_connection(self._addr, self._port), 10
+            )
         except (TimeoutError, ConnectionRefusedError, OSError):
             self._healthy = False
             self.cancel_loop()
@@ -156,12 +167,7 @@ class Peer:
                 return
 
             self._their_peer_id = message.unpack(response)
-        except (
-                AssertionError,
-                ConnectionResetError,
-                ValueError,
-                OSError
-            ):
+        except (AssertionError, ConnectionResetError, ValueError, OSError):
             self._healthy = False
             self.cancel_loop()
             await self.close_connection()
@@ -240,6 +246,7 @@ class Peer:
                 message = udpMessage.PeerRequest(index, offset)
                 packet = message.to_bytes()
 
+                print("Sent request", index, offset)
                 self._running_requests[key] = create_task(self.send_message(packet))
 
     async def send_piece(self, index: int, offset: int, piece: bytes):
@@ -268,7 +275,9 @@ class Peer:
             key = (index, offset)
 
             if key in self._running_requests:
-                create_task(self.send_message(packet)) # We could do this only because TCP orders packets
+                create_task(
+                    self.send_message(packet)
+                )  # We could do this only because TCP orders packets
 
                 self._running_requests[key].cancel()
                 del self._running_requests[key]
@@ -291,19 +300,19 @@ class Peer:
         bitfield_index = index // 8
         offset = index % 8
 
-        mask = (1 << (7 - offset))
+        mask = 1 << (7 - offset)
         value = self._their_bitfield[bitfield_index] & mask
 
         return value != 0
 
-    def set_their_piece(self, index: int, new_value: bool=True):
+    def set_their_piece(self, index: int, new_value: bool = True):
         if index >= self._torrent._piece_count:
             raise IndexError("Bitfield index out of bounds")
 
         bitfield_index = index // 8
         offset = index % 8
 
-        mask = (1 << (7 - offset))
+        mask = 1 << (7 - offset)
 
         if new_value:
             new_byte = self._their_bitfield[bitfield_index] | mask
@@ -313,7 +322,9 @@ class Peer:
 
         self._their_bitfield[bitfield_index] = new_byte
 
-    async def handle_request(self, index: int, offset: int, length: int, request_callback):
+    async def handle_request(
+        self, index: int, offset: int, length: int, request_callback
+    ):
         if not self._peer_interested or self._am_chocking:
             return
 
@@ -382,14 +393,17 @@ class Peer:
     async def listen_loop(self, request_callback, piece_callback) -> None:
         if not self._healthy:
             return
+        print(self._addr, self._port, "Started event loop")
 
         while True:
             if self._writer is None or self._reader is None or not self._healthy:
                 break
 
             try:
+                print("Getting message")
                 data = await asyncio.wait_for(self._reader.readexactly(4), 120)
-            except (TimeoutError, IncompleteReadError, ConnectionResetError):
+            except (TimeoutError, IncompleteReadError, ConnectionResetError) as e:
+                print("LOOP ERROR", e)
                 self._healthy = False
                 await self.close_connection()
                 self.cancel_loop()
@@ -401,7 +415,7 @@ class Peer:
                 self.cancel_loop()
                 break
 
-            (length, ) = unpack("!L", data)
+            (length,) = unpack("!L", data)
             if length == 0:
                 continue
 
@@ -417,51 +431,81 @@ class Peer:
                 await self.close_connection()
                 self.cancel_loop()
                 break
-            # print(self._addr, self._port,message_id)
+            print(self._addr, self._port, message_id)
 
             match message_id:
                 case udpMessage.MessageTypes.choke:
                     self._peer_choking = True
-                    # print("Peer chocked",
-                    #     self._addr, self._port,
-                    #     "\n_am_chocking", self._am_chocking,
-                    #     "\n_am_interested", self._am_interested,
-                    #     "\n_peer_chocking", self._peer_choking,
-                    #     "\n_peer_interested", self._peer_interested, end="\n\n"
-                    # )
+                    print(
+                        "Peer chocked",
+                        self._addr,
+                        self._port,
+                        "\n_am_chocking",
+                        self._am_chocking,
+                        "\n_am_interested",
+                        self._am_interested,
+                        "\n_peer_chocking",
+                        self._peer_choking,
+                        "\n_peer_interested",
+                        self._peer_interested,
+                        end="\n\n",
+                    )
                 case udpMessage.MessageTypes.unchoke:
                     self._peer_choking = False
-                    # print("Peer unchocked",
-                    #     self._addr, self._port,
-                    #     "\n_am_chocking", self._am_chocking,
-                    #     "\n_am_interested", self._am_interested,
-                    #     "\n_peer_chocking", self._peer_choking,
-                    #     "\n_peer_interested", self._peer_interested, end="\n\n"
-                    # )
+                    print(
+                        "Peer unchocked",
+                        self._addr,
+                        self._port,
+                        "\n_am_chocking",
+                        self._am_chocking,
+                        "\n_am_interested",
+                        self._am_interested,
+                        "\n_peer_chocking",
+                        self._peer_choking,
+                        "\n_peer_interested",
+                        self._peer_interested,
+                        end="\n\n",
+                    )
                 case udpMessage.MessageTypes.interested:
                     self._peer_interested = True
-                    # print("Peer interested",
-                    #     self._addr, self._port,
-                    #     "\n_am_chocking", self._am_chocking,
-                    #     "\n_am_interested", self._am_interested,
-                    #     "\n_peer_chocking", self._peer_choking,
-                    #     "\n_peer_interested", self._peer_interested, end="\n\n"
-                    # )
+                    print(
+                        "Peer interested",
+                        self._addr,
+                        self._port,
+                        "\n_am_chocking",
+                        self._am_chocking,
+                        "\n_am_interested",
+                        self._am_interested,
+                        "\n_peer_chocking",
+                        self._peer_choking,
+                        "\n_peer_interested",
+                        self._peer_interested,
+                        end="\n\n",
+                    )
                 case udpMessage.MessageTypes.not_interested:
                     self._peer_interested = False
-                    # print("Peer not interested",
-                    #     self._addr, self._port,
-                    #     "\n_am_chocking", self._am_chocking,
-                    #     "\n_am_interested", self._am_interested,
-                    #     "\n_peer_chocking", self._peer_choking,
-                    #     "\n_peer_interested", self._peer_interested, end="\n\n"
-                    # )
+                    print(
+                        "Peer not interested",
+                        self._addr,
+                        self._port,
+                        "\n_am_chocking",
+                        self._am_chocking,
+                        "\n_am_interested",
+                        self._am_interested,
+                        "\n_peer_chocking",
+                        self._peer_choking,
+                        "\n_peer_interested",
+                        self._peer_interested,
+                        end="\n\n",
+                    )
 
                 case udpMessage.MessageTypes.have:
                     if length != 5:
                         raise ValueError("Invalid message length")
 
-                    data = await asyncio.wait_for(self._reader.readexactly(length - 1), 5)
+                    data = await asyncio.wait_for(
+                        self._reader.readexactly(length - 1), 5
+                    )
                     (index,) = unpack("!L", data)
                     self.set_their_piece(index)
                     await self.check_send_interest()
@@ -470,16 +514,29 @@ class Peer:
                     if length != 13:
                         raise ValueError("Invalid message length")
 
-                    data = await asyncio.wait_for(self._reader.readexactly(length - 1), 5)
-                    (index, begin, length,) = unpack("!LLL", data[:12])
-                    create_task(self.handle_request(index, begin, length, request_callback))
+                    data = await asyncio.wait_for(
+                        self._reader.readexactly(length - 1), 5
+                    )
+                    (
+                        index,
+                        begin,
+                        length,
+                    ) = unpack("!LLL", data[:12])
+                    create_task(
+                        self.handle_request(index, begin, length, request_callback)
+                    )
 
                 case udpMessage.MessageTypes.cancel:
                     if length != 13:
                         raise ValueError("Invalid message length")
 
-                    data = await asyncio.wait_for(self._reader.readexactly(length - 1), 5)
-                    (index, offset,) = unpack("!LL", data[:8])
+                    data = await asyncio.wait_for(
+                        self._reader.readexactly(length - 1), 5
+                    )
+                    (
+                        index,
+                        offset,
+                    ) = unpack("!LL", data[:8])
 
                     create_task(self.cancel_piece(index, offset))
 
@@ -487,7 +544,9 @@ class Peer:
                     if length != 1 + self._torrent._bitfield_length:
                         raise ValueError("Invalid message length")
 
-                    data = await asyncio.wait_for(self._reader.readexactly(self._torrent._bitfield_length), 5)
+                    data = await asyncio.wait_for(
+                        self._reader.readexactly(self._torrent._bitfield_length), 5
+                    )
                     self._their_bitfield = bytearray(data)
                     await self.check_send_interest()
 
@@ -496,8 +555,13 @@ class Peer:
                         raise ValueError("Invalid message length")
 
                     data = await asyncio.wait_for(self._reader.readexactly(8), 5)
-                    (index, begin,) = unpack("!LL", data[:8])
-                    piece = await asyncio.wait_for(self._reader.readexactly(length - 9), 5)
+                    (
+                        index,
+                        begin,
+                    ) = unpack("!LL", data[:8])
+                    piece = await asyncio.wait_for(
+                        self._reader.readexactly(length - 9), 5
+                    )
                     await self.handle_piece(index, begin, piece, piece_callback)
                     await self.check_send_interest()
 

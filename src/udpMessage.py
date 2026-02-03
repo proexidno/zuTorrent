@@ -127,7 +127,11 @@ class TrackerConnectRequest(Message):
         if len(packet) < 16:
             raise ValueError("Unexpected length of packet")
 
-        (action,transction_id,connection_id,) = unpack('!LLQ', packet[:4])
+        (
+            action,
+            transction_id,
+            connection_id,
+        ) = unpack("!LLQ", packet[:4])
 
         if self._transaction_id != transction_id:
             raise ValueError("Transacition id doesnt match")
@@ -236,7 +240,10 @@ class TrackerAnnounceRequest(Message):
         if len(packet) < 20:
             raise ValueError("Unexpected length of packet")
 
-        (action,transction_id,) = unpack('!LL', packet[:8])
+        (
+            action,
+            transction_id,
+        ) = unpack("!LL", packet[:8])
 
         if self._transaction_id != transction_id:
             raise ValueError("Transacition id doesnt match")
@@ -244,12 +251,12 @@ class TrackerAnnounceRequest(Message):
         if action != 1:
             raise ValueError("Action is not announce")
 
-        (interval,) = unpack('!L', packet[12:16])
+        (interval,) = unpack("!L", packet[12:16])
 
         peers = []
         for i in range(20, len(packet), 6):
             i1, i2, i3, i4 = packet[i : i + 4]
-            ip: str= f"{i1}.{i2}.{i3}.{i4}"
+            ip: str = f"{i1}.{i2}.{i3}.{i4}"
 
             (port,) = unpack("!H", packet[i + 4 : i + 6])
             peers.append((ip, port))
@@ -265,7 +272,9 @@ class PeerHandshake(Message):
     _info_hash: bytes
     _peer_id: bytes
 
-    def __init__(self, info_hash: bytes, peer_id: bytes=b"-ZZ0007-000000000000") -> None:
+    def __init__(
+        self, info_hash: bytes, peer_id: bytes = b"-ZZ0007-000000000000"
+    ) -> None:
         """
         handshake: <pstrlen><pstr><reserved><info_hash><peer_id>
 
@@ -298,18 +307,18 @@ class PeerHandshake(Message):
     def unpack(self, packet: bytes):
         assert len(packet) == 49 + HANDSHAKE_PSTR_LEN
 
-        (pstrlen,) = unpack('!B', packet[0:1])
+        (pstrlen,) = unpack("!B", packet[0:1])
 
         assert pstrlen == HANDSHAKE_PSTR_LEN
-        handshake_pstr = packet[1:1 + pstrlen]
+        handshake_pstr = packet[1 : 1 + pstrlen]
         assert handshake_pstr == HANDSHAKE_PSTR_V1
 
         start_info_hash = 1 + HANDSHAKE_PSTR_LEN + 8
-        if packet[start_info_hash:start_info_hash + 20] != self._info_hash:
+        if packet[start_info_hash : start_info_hash + 20] != self._info_hash:
             raise ValueError("Info hash doesnt match")
 
         start_peer_id = start_info_hash + 20
-        peer_id = packet[start_peer_id:start_peer_id + 20]
+        peer_id = packet[start_peer_id : start_peer_id + 20]
 
         return peer_id
 
@@ -325,6 +334,7 @@ class MessageTypes(Enum):
     piece = 7
     cancel = 8
     port = 9
+
 
 class PeerKeepAlive(Message):
     def __init__(self) -> None:
@@ -392,7 +402,9 @@ class PeerHave(Message):
         """
         self._piece_index = piece_index
 
-        self.message = msgPack("L", 5, "B", MessageTypes.have.value, "L", self._piece_index)
+        self.message = msgPack(
+            "L", 5, "B", MessageTypes.have.value, "L", self._piece_index
+        )
 
 
 class PeerBitfield(Message):
@@ -409,7 +421,9 @@ class PeerBitfield(Message):
         A bitfield of the wrong length is considered an error. Clients should drop the connection if they receive bitfields that are not of the correct size, or if the bitfield has any of the spare bits set.
         """
 
-        self.message = msgPack("L", 1 + len(bitfield), "B", 5, f"{len(bitfield)}s", bytes(bitfield))
+        self.message = msgPack(
+            "L", 1 + len(bitfield), "B", 5, f"{len(bitfield)}s", bytes(bitfield)
+        )
 
 
 class PeerRequest(Message):
@@ -432,7 +446,16 @@ class PeerRequest(Message):
         self._offset = offset
 
         self.message = msgPack(
-            "I", 13, "B", MessageTypes.request.value, "I", self._piece_index, "I", self._offset, "I", 2**14
+            "I",
+            13,
+            "B",
+            MessageTypes.request.value,
+            "I",
+            self._piece_index,
+            "I",
+            self._offset,
+            "I",
+            2**14,
         )
 
 
@@ -487,7 +510,16 @@ class PeerCancel(Message):
         self._offset = offset
 
         self.message = msgPack(
-            "L", 13, "B", MessageTypes.cancel.value, "L", self._piece_index, "L", self._offset, "L", 2**14
+            "L",
+            13,
+            "B",
+            MessageTypes.cancel.value,
+            "L",
+            self._piece_index,
+            "L",
+            self._offset,
+            "L",
+            2**14,
         )
 
 

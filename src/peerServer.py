@@ -3,12 +3,15 @@ from typing import Optional
 from globalVars import PORT
 from peer import Peer
 
+
 class PeerServer:
 
     _peer_id: bytes
     _server: Optional[Server]
 
-    def __init__(self, peer_id: bytes, handle_add_peer, request_callback, piece_callback) -> None:
+    def __init__(
+        self, peer_id: bytes, handle_add_peer, request_callback, piece_callback
+    ) -> None:
         self._peer_id = peer_id
 
         self.add_peer = handle_add_peer
@@ -27,7 +30,9 @@ class PeerServer:
                 pass
             return
 
-        await newPeer.accept_from_server(reader, writer, self.request_callback, self.piece_callback)
+        await newPeer.accept_from_server(
+            reader, writer, self.request_callback, self.piece_callback
+        )
 
     async def start(self):
         try:

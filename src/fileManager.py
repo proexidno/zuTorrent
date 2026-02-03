@@ -6,6 +6,7 @@ import aiofiles
 
 from torrent import Torrent
 
+
 class FileManager:
 
     def __init__(self, torrent: Torrent, torrent_root: Path) -> None:
@@ -14,7 +15,7 @@ class FileManager:
         self._root_path = torrent_root
 
     def check_hash(self, data: bytes, index: int) -> bool:
-        right_hash = self._torrent._pieces[index * 20:(index + 1) * 20]
+        right_hash = self._torrent._pieces[index * 20 : (index + 1) * 20]
 
         return right_hash == sha1(data).digest()
 
@@ -43,12 +44,16 @@ class FileManager:
         left = self._torrent._piece_length
 
         while left > 0 and file_index < len(self._torrent._files):
-            to_write_bytes = min(left, self._torrent._files[file_index].length - file_offset)
+            to_write_bytes = min(
+                left, self._torrent._files[file_index].length - file_offset
+            )
             piece_offset = self._torrent._piece_length - left
 
-            async with aiofiles.open(self._root_path / self._torrent._files[file_index].path, "wb") as f:
+            async with aiofiles.open(
+                self._root_path / self._torrent._files[file_index].path, "wb"
+            ) as f:
                 await f.seek(file_offset)
-                await f.write(data[piece_offset:piece_offset + to_write_bytes])
+                await f.write(data[piece_offset : piece_offset + to_write_bytes])
 
             left -= to_write_bytes
 
@@ -60,7 +65,6 @@ class FileManager:
 
         return True
 
-
     async def read_piece(self, piece_index: int) -> Optional[bytes]:
         if piece_index >= self._torrent._piece_count:
             return
@@ -71,10 +75,14 @@ class FileManager:
         buffer = bytearray()
 
         while left > 0 and file_index < len(self._torrent._files):
-            to_read_bytes = min(left, self._torrent._files[file_index].length - file_offset)
+            to_read_bytes = min(
+                left, self._torrent._files[file_index].length - file_offset
+            )
 
             try:
-                async with aiofiles.open(self._root_path / self._torrent._files[file_index].path, "rb") as f:
+                async with aiofiles.open(
+                    self._root_path / self._torrent._files[file_index].path, "rb"
+                ) as f:
                     await f.seek(file_offset)
                     data = await f.read(left)
                     if len(data) != to_read_bytes:
