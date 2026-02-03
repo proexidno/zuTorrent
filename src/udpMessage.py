@@ -131,7 +131,7 @@ class TrackerConnectRequest(Message):
             action,
             transction_id,
             connection_id,
-        ) = unpack("!LLQ", packet[:4])
+        ) = unpack("!LLQ", packet[:16])
 
         if self._transaction_id != transction_id:
             raise ValueError("Transacition id doesnt match")

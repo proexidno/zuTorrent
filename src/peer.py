@@ -400,10 +400,8 @@ class Peer:
                 break
 
             try:
-                print("Getting message")
                 data = await asyncio.wait_for(self._reader.readexactly(4), 120)
-            except (TimeoutError, IncompleteReadError, ConnectionResetError) as e:
-                print("LOOP ERROR", e)
+            except (TimeoutError, IncompleteReadError, ConnectionResetError):
                 self._healthy = False
                 await self.close_connection()
                 self.cancel_loop()

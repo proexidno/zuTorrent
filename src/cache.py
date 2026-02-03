@@ -60,9 +60,8 @@ class Cache:
 
             # make changes before there time to make another find_victim call
             async with self._cache_index_lock:
-                del self._cache_map[
-                    self._clock_sweep_index
-                ]  # No more connections will be made
+                if piece_index in self._cache_map:
+                    del self._cache_map[piece_index]  # No more connections will be made
                 self._pending_changes[piece_index] = Future()
 
             return self._clock_sweep_index
@@ -118,7 +117,7 @@ class Cache:
             if piece_index in self._cache_map:
                 cache_index = self._cache_map[piece_index]
 
-                data: bytes = self._cache[cache_index].data
+                data = self._cache[cache_index].data
 
                 return data
             if piece_index in self._pending_changes:
@@ -128,7 +127,7 @@ class Cache:
             cache_index = await change_waiter
             return self._cache[cache_index].data
 
-        victim_index, data = gather(
+        victim_index, data = await gather(
             self.find_dump_cache_entry(piece_index), self._fm.read_piece(piece_index)
         )
 
