@@ -1,4 +1,4 @@
-from asyncio import Future, Lock, gather
+from asyncio import Future, Lock, create_task, gather
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
@@ -12,7 +12,6 @@ class CacheMeta:
     dirty: bool = False
     used: bool = False
     used_times: int = 1
-    pin_count: int = 0
     meta_lock: Lock = field(default_factory=Lock)  # for metadata changes
 
 
@@ -66,22 +65,22 @@ class Cache:
 
             return self._clock_sweep_index
 
-    async def dump_cahce_entry(self, victim_index: int):
+    async def dump_cahce_entry(self, cache_index: int):
         # We dont lock anything on dump because if we have a piece in the cache it will not ever change
         if (
-            self._cache[victim_index].cache_meta.used
-            and self._cache[victim_index].cache_meta.dirty
+            self._cache[cache_index].cache_meta.used
+            and self._cache[cache_index].cache_meta.dirty
         ):
             succesful = await self._fm.write_piece(
-                self._cache[victim_index].cache_meta.piece_index,
-                self._cache[victim_index].data,
+                self._cache[cache_index].cache_meta.piece_index,
+                self._cache[cache_index].data,
             )
 
             if not succesful:
                 raise IOError("Unsucccesful write")
 
-            async with self._cache[victim_index].cache_meta.meta_lock:
-                self._cache[victim_index].cache_meta.dirty = False
+            async with self._cache[cache_index].cache_meta.meta_lock:
+                self._cache[cache_index].cache_meta.dirty = False
 
     async def find_dump_cache_entry(self, piece_index: int):
         """
@@ -141,6 +140,7 @@ class Cache:
         victim_index = await self.find_dump_cache_entry(piece_index)
 
         await self.set_cache_entry(data, True, victim_index, piece_index)
+        create_task(self.dump_cache_entry(victim_index))
 
     async def scan(self) -> bytearray:
         await self.dump_cache()
