@@ -1,6 +1,10 @@
-from typing import Union, Dict, List
+from asyncio import Semaphore
+from typing import Coroutine, Any, Dict, List
 from bencodeTypes import *
 
+async def run_with_semaphore(semaphore: Semaphore, task: Coroutine[Any, Any, Any]):
+    async with semaphore:
+        return await task
 
 def bencodeDict(inp: Dict[str, str | int | List | Dict]) -> bytes:
     res: bytes = b"d"
@@ -27,7 +31,6 @@ def bencodeDict(inp: Dict[str, str | int | List | Dict]) -> bytes:
             )
     res += b"e"
     return res
-
 
 def bencodeList(inp: List[int | str | bytes | list | Dict]) -> bytes:
     res = b"l"

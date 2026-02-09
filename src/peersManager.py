@@ -1,36 +1,52 @@
-from asyncio.locks import Lock
+from asyncio.futures import Future
+from asyncio.locks import Lock, Semaphore
+from asyncio.tasks import Task
+from hashlib import sha1
 from typing import Optional
-from cache import Cache
-from globalVars import BLOCK_LENGTH, MAX_BLOCK_LENGTH, MIN_BLOCK_LENGTH, PORT
+from globalVars import (
+    BLOCK_LENGTH,
+    MAX_BLOCK_LENGTH,
+    MAX_OPEN_SOCKET_FILES,
+    MIN_BLOCK_LENGTH,
+    PORT,
+)
 from peer import Peer
 from peerServer import PeerServer
+from pieceManager import PieceManager
 from torrent import Torrent
 import asyncio
 from trackerAnnouncer import Announcer
 from random import randrange
 
-MAX_CONNECTIONS = 1000
+from utils import run_with_semaphore
+
+# TODO: As per usual poorly read docs, so request and piece use not block_index, but block_offset, need to change it everywhere now
+
+# TODO: Fix this and bump version after couple of tests
 
 
 class PeersManager:
 
     _peers: dict[tuple[str, int], Peer] = dict()
     _peers_lock: Lock = Lock()
+
+    _connected_peers: list[Peer] = []
+
     # _peers_by_tracker: dict[str, set[tuple[str, int]]] = {}
     _torrent: Optional[Torrent] = None
     _announcer: Optional[Announcer] = None
     _peer_id: bytes
 
+    _downloaded_future: Future[bool]
+
+    _keep_alive_loop: Task
+
     _uploaded: int = 0
     _downloaded: int = 0
 
-    _my_bitfield: bytearray
-    _my_bifield_lock: Lock = Lock()
-
-    _blocks_pieces: dict[int, list[bytes]] = dict()
-    _blocks_pieces_lock: Lock = Lock()
-
     _peer_server: PeerServer
+
+    _socket_semaphore: Semaphore = Semaphore(MAX_OPEN_SOCKET_FILES)
 
     def __init__(self) -> None:
         self._peer_id = b"-Zu0004-000000000000"
@@ -44,17 +60,14 @@ class PeersManager:
     async def add_torrent(self, path: str, torrent_root: str = "./"):
         self._torrent = Torrent()
         self._torrent.open(path)
-        self._cache = Cache(self._torrent, torrent_root)
 
-        self._my_bitfield = await self._cache.scan()
+        self._piece_manager = PieceManager(self._torrent, torrent_root)
+        await self._piece_manager.scan()
 
         self._announcer = Announcer(
             self._torrent._info_hash, self._peer_id, self._torrent._announce_list
         )
-
-    async def get_bitfield(self) -> bytearray:
-        async with self._my_bifield_lock:
-            return self._my_bitfield
+        self._keep_alive_loop = asyncio.create_task(self.keep_alive_loop())
 
     async def start_server(self):
         await self._peer_server.start()
@@ -67,18 +80,14 @@ class PeersManager:
         response = await self._announcer.announce(
             self._uploaded, self._downloaded, self._torrent._length
         )
+        print("DEBUG: Finished announcing to trackers")
 
         connections: list = []
 
         seen_peers = set()
 
-        connected_peers = 0
-
         for _, peers in response.items():
             for peer in peers:
-                if connected_peers >= MAX_CONNECTIONS:
-                    break
-
                 if peer in seen_peers:
                     continue
                 seen_peers.add(peer)
@@ -88,59 +97,68 @@ class PeersManager:
                     rand = randrange(10)
                     if rand != 0:
                         continue
-                connected_peers += 1
 
                 newPeer = await self.handle_add_peer(peer)
                 if newPeer is None:
                     raise Exception("Torrent is gone unexpextidly")
 
                 connections.append(
-                    newPeer.restart(self.handle_peer_request, self.handle_peer_piece)
-                )  # This doesnt run untill gather(*connections)
+                    run_with_semaphore(
+                        self._socket_semaphore,
+                        newPeer.restart(
+                            self.handle_peer_request, self.handle_peer_piece
+                        ),
+                    )
+                )
 
-        await asyncio.gather(*connections)
+        asyncio.gather(*connections)
 
-        return response
-
-    async def request_piece_from_peer(self, peer: Peer, index: int, offset: int):
+    async def request_piece_from_peer(
+        self, peer: Peer, piece_index: int, block_offset: int
+    ):
         if self._torrent is None:
             return
 
-        if await self.get_piece(index):
+        if await self._piece_manager.get_piece_available(piece_index):
             return
 
-        async with self._blocks_pieces_lock:
-            if index not in self._blocks_pieces:
-                self._blocks_pieces[index] = [b""] * (
-                    self._torrent._piece_length // BLOCK_LENGTH
-                )
-        await peer.send_request(index, offset)
+        await self._piece_manager.init_blocks_pieces_index(piece_index)
 
-    async def request_piece_from_all_peers(self, index: int, offset: int):
+        await peer.send_request(piece_index, block_offset)
+
+    async def request_piece_from_all_peers(self, piece_index: int, block_offset: int):
         if self._torrent is None:
             return
 
-        if self.get_piece(index):
+        if await self._piece_manager.get_piece_available(piece_index):
             return
 
-        async with self._blocks_pieces_lock:
-            if index not in self._blocks_pieces:
-                self._blocks_pieces[index] = [b""] * (
-                    self._torrent._piece_length // BLOCK_LENGTH
-                )
+        await self._piece_manager.init_blocks_pieces_index(piece_index)
 
         tasks = []
         async with self._peers_lock:
             for peer in self._peers.values():
-                tasks.append(peer.send_request(index, offset))
+                tasks.append(peer.send_request(piece_index, block_offset))
+        if len(tasks) <= 0:
+            return
+
         await asyncio.gather(*tasks)
 
-    async def send_have(self, index):
-        tasks = []
+    async def send_have(self, piece_index: int):
         async with self._peers_lock:
             for peer in self._peers.values():
-                tasks.append(peer.send_have(index))
-        await asyncio.gather(*tasks)
+                peer.send_have(piece_index)
+
+    async def keep_alive_loop(self):
+        while True:
+            await asyncio.sleep(120)
+
+            asyncio.create_task(self.send_keep_alive_all_peers())
+
+    async def send_keep_alive_all_peers(self):
+        async with self._peers_lock:
+            for peer in self._peers.values():
+                peer.send_keep_alive()
 
     def cancel_peer_loops(self):
         for peer in self._peers.values():
@@ -152,50 +170,17 @@ class PeersManager:
 
         async with self._peers_lock:
             if peer not in self._peers:
-                newPeer = Peer(*peer, self._torrent, self._peer_id, self.get_bitfield)
+                newPeer = Peer(
+                    *peer,
+                    self._torrent,
+                    self._peer_id,
+                    self._piece_manager.get_bitfield,
+                )
                 self._peers[peer] = newPeer
             return self._peers[peer]
 
-    async def get_piece(self, index: int) -> bool:
-        if self._torrent is None:
-            return False
-
-        if index >= self._torrent._bitfield_length:
-            raise IndexError("Bitfield index out of bounds")
-
-        bitfield_index = index // 8
-        offset = index % 8
-
-        mask = 1 << (7 - offset)
-
-        async with self._my_bifield_lock:
-            value = self._my_bitfield[bitfield_index] & mask
-
-        return value != 0
-
-    async def set_piece(self, index: int, new_value: bool = True):
-        if self._torrent is None:
-            return
-
-        if index >= self._torrent._bitfield_length:
-            raise IndexError("Bitfield index out of bounds")
-
-        bitfield_index = index // 8
-        offset = index % 8
-
-        mask = 1 << (7 - offset)
-
-        if new_value:
-            new_byte = self._my_bitfield[bitfield_index] | mask
-        else:
-            mask ^= 0xFF
-            new_byte = self._my_bitfield[bitfield_index] & mask
-
-        async with self._my_bifield_lock:
-            self._my_bitfield[bitfield_index] = new_byte
-
     async def handle_peer_request(
-        self, index: int, begin: int, length: int
+        self, piece_index: int, block_offset: int, length: int
     ) -> Optional[bytes]:
         if self._torrent is None:
             return
@@ -207,51 +192,92 @@ class PeersManager:
         ):
             return
 
-        if not await self.get_piece(index):
+        data = await self._piece_manager.get_block(piece_index, block_offset, length)
+        if data is None:
             return
 
-        data = await self._cache.read(index)
+        return data
 
-        if data is None:
-            raise IOError("Piece not found, but in bitfield")
+    async def handle_peer_piece(
+        self, piece_index: int, block_offset: int, data: bytes
+    ) -> Optional[bool]:
+        if self._torrent is None:
+            return
+        await self._piece_manager.set_block(piece_index, block_offset, data)
 
-        piece_begin = length * begin
-        return data[piece_begin : piece_begin + length]
+        have_piece = await self._piece_manager.check_write_piece(
+            piece_index, block_offset
+        )
 
-    async def handle_peer_piece(self, index: int, offset: int, data: bytes) -> None:
+        if have_piece:
+            await self.send_have(piece_index)
+            piece_count = await self._piece_manager.get_available_pieces_count()
+            self.update_progress(piece_count)
+            if piece_count >= self._torrent._piece_count:
+                print()
+                self._downloaded_future.set_result(True)
+
+        return True
+
+    async def download_torrent(self) -> Optional[Future]:
+        if self._torrent is None:
+            return
+        for piece_index in range(self._torrent._piece_count):
+            have = await self._piece_manager.get_piece_available(piece_index)
+            if have:
+                continue
+
+            have_blocks = await self._piece_manager.get_missing_blocks(piece_index)
+
+            for block_index, skip in enumerate(have_blocks):
+                if skip:
+                    continue
+
+                block_offset = block_index * BLOCK_LENGTH
+                await self.request_piece_from_all_peers(piece_index, block_offset)
+                await asyncio.sleep(0.000001)
+        self.update_progress(0)
+        self._downloaded_future = Future()
+        return self._downloaded_future
+
+    def update_progress(self, piece_count: int):
         if self._torrent is None:
             return
 
-        need_to_write = False
-        buf = b""
+        piece_length = self._torrent._piece_length
+        total_pieces = self._torrent._piece_count
 
-        async with self._blocks_pieces_lock:
-            self._blocks_pieces[index][offset] = data
+        downloaded_bytes = piece_count * piece_length
+        total_bytes = total_pieces * piece_length
 
-            piece_length = 0
+        def format_bytes(bytes_val):
+            if bytes_val == 0:
+                return "0 KiB"
+            units = ["KiB", "MiB", "GiB", "TiB"]
+            size = bytes_val
+            unit_index = -1
+            size /= 1024
+            while size >= 1024 and unit_index < len(units) - 2:
+                size /= 1024
+                unit_index += 1
+            unit = units[unit_index + 1] if unit_index >= -1 else "KiB"
+            return f"{size:.1f} {unit}"
 
-            for block in self._blocks_pieces[index]:
-                piece_length += len(block)
+        downloaded_str = format_bytes(downloaded_bytes)
+        total_str = format_bytes(total_bytes)
 
-            # Default case
-            if (
-                index < self._torrent._piece_count - 1
-                and piece_length == self._torrent._piece_length
-            ) or (
-                index == self._torrent._piece_count - 1
-                and piece_length == self._torrent._length % self._torrent._piece_length
-            ):  # Last piece case
-                need_to_write = True
-                print(need_to_write)
+        percent = downloaded_bytes / total_bytes if total_bytes > 0 else 0.0
 
-            if need_to_write:
-                buf = b"".join(self._blocks_pieces[index])
+        width = 40
+        filled = int(width * percent)
+        bar = "#" * filled + " " * (width - filled)
 
-                del self._blocks_pieces[index]
-
-        if need_to_write:
-            await self._cache.write(index, buf)
-
-            await self.set_piece(index)
-
-            await self.send_have(index)
+        print(
+            "                                                                       ",
+            end="",
+        )
+        print(
+            f"\r[{bar}] {downloaded_str}/{total_str} ({percent:.1%})",
+            end="",
+            flush=True,
+        )

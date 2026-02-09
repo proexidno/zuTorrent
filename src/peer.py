@@ -35,6 +35,10 @@ class Peer:
     _running_pieces: dict[tuple[int, int], Task] = dict()
     _running_pieces_lock: Lock = Lock()
 
+    _peer_downloaded: int = 0
+    _peer_uploaded: int = 0
+    _stats_lock: Lock = Lock()
+
     def __init__(
         self, addr: str, port: int, torrent: Torrent, peer_id: bytes, get_bitfield
     ) -> None:
@@ -55,8 +59,8 @@ class Peer:
     async def restart(self, request_callback, piece_callback) -> None:
         if self._healthy:
             return
-        self.cancel_loop()
         await self.close_connection()
+        self.cancel_loop()
 
         self._am_chocking = True
         self._am_interested = False
@@ -75,6 +79,7 @@ class Peer:
             return
 
         self._loop = create_task(self.listen_loop(request_callback, piece_callback))
+        self.send_unchoke()
 
     async def accept_from_server(
         self,
@@ -96,17 +101,16 @@ class Peer:
         await self.send_handshake()
 
         if not self._healthy:
-            self.cancel_loop()
             await self.close_connection()
+            self.cancel_loop()
             return
         self.send_bitfield(await self.get_bitfield())
 
         if not self._healthy:
-            self.cancel_loop()
             await self.close_connection()
+            self.cancel_loop()
             return
         self._loop = create_task(self.listen_loop(request_callback, piece_callback))
-        self.send_unchoke()
 
     def cancel_loop(self):
         if self._loop is None:
@@ -133,7 +137,7 @@ class Peer:
         self._healthy = True
         try:
             self._reader, self._writer = await asyncio.wait_for(
-                asyncio.open_connection(self._addr, self._port), 10
+                asyncio.open_connection(self._addr, self._port), 2
             )
         except (TimeoutError, ConnectionRefusedError, OSError):
             self._healthy = False
@@ -141,12 +145,16 @@ class Peer:
             await self.close_connection()
 
     async def send_message(self, packet: bytes):
-        if not self._healthy or self._writer is None:
-            return
-
         async with self._writer_lock:
+            if not self._healthy or self._writer is None:
+                return
             self._writer.write(packet)
-            await self._writer.drain()
+            try:
+                await self._writer.drain()
+            except ConnectionResetError:
+                self._healthy = False
+                await self.close_connection()
+                self.cancel_loop()
 
     async def send_handshake(self) -> None:
         if not self._healthy or self._writer is None or self._reader is None:
@@ -162,15 +170,24 @@ class Peer:
                 response = await asyncio.wait_for(self._reader.readexactly(68), 10)
             except (TimeoutError, IncompleteReadError):
                 self._healthy = False
-                self.cancel_loop()
                 await self.close_connection()
+                self.cancel_loop()
                 return
 
             self._their_peer_id = message.unpack(response)
         except (AssertionError, ConnectionResetError, ValueError, OSError):
             self._healthy = False
-            self.cancel_loop()
             await self.close_connection()
+            self.cancel_loop()
+
+    def send_keep_alive(self):
+        if not self._healthy or self._writer is None:
+            return
+
+        message = udpMessage.PeerKeepAlive()
+        packet = message.to_bytes()
+
+        create_task(self.send_message(packet))
 
     def send_choke(self):
         if not self._healthy or self._writer is None:
@@ -243,11 +260,9 @@ class Peer:
         key = (index, offset)
         async with self._running_requests_lock:
             if key not in self._running_requests:
-                message = udpMessage.PeerRequest(index, offset)
-                packet = message.to_bytes()
-
-                print("Sent request", index, offset)
-                self._running_requests[key] = create_task(self.send_message(packet))
+                self._running_requests[key] = create_task(
+                    self.send_reqest_then_delete(index, offset)
+                )
 
     async def send_piece(self, index: int, offset: int, piece: bytes):
         if not self._healthy or self._writer is None:
@@ -257,12 +272,12 @@ class Peer:
             return
 
         key = (index, offset)
+
         async with self._running_pieces_lock:
             if key not in self._running_pieces:
-                message = udpMessage.PeerPiece(index, offset, piece)
-                packet = message.to_bytes()
-
-                self._running_pieces[key] = create_task(self.send_message(packet))
+                self._running_pieces[key] = create_task(
+                    self.send_piece_then_delete(index, offset, piece)
+                )
 
     async def send_cancel(self, index: int, offset: int):
         if not self._healthy or self._writer is None:
@@ -286,9 +301,9 @@ class Peer:
         raise NotImplementedError()
 
     async def cancel_piece(self, index: int, offset: int):
-        async with self._running_pieces_lock:
-            key = (index, offset)
+        key = (index, offset)
 
+        async with self._running_pieces_lock:
             if key in self._running_pieces:
                 self._running_pieces[key].cancel()
                 del self._running_pieces[key]
@@ -322,6 +337,30 @@ class Peer:
 
         self._their_bitfield[bitfield_index] = new_byte
 
+    async def send_reqest_then_delete(self, index: int, offset: int):
+        message = udpMessage.PeerRequest(index, offset)
+        packet = message.to_bytes()
+
+        await self.send_message(packet)
+
+        key = (index, offset)
+
+        async with self._running_requests_lock:
+            if key in self._running_requests:
+                del self._running_requests[key]
+
+    async def send_piece_then_delete(self, index: int, offset: int, piece: bytes):
+        message = udpMessage.PeerPiece(index, offset, piece)
+        packet = message.to_bytes()
+
+        await self.send_message(packet)
+
+        key = (index, offset)
+
+        async with self._running_pieces_lock:
+            if key in self._running_pieces:
+                del self._running_pieces[key]
+
     async def handle_request(
         self, index: int, offset: int, length: int, request_callback
     ):
@@ -333,6 +372,9 @@ class Peer:
         if requested_piece is None:
             return
 
+        async with self._stats_lock:
+            self._peer_downloaded += length
+
         await self.send_piece(index, offset, requested_piece)
 
     async def handle_piece(self, index: int, begin: int, data: bytes, piece_callback):
@@ -340,7 +382,13 @@ class Peer:
         if not self._am_interested or self._peer_choking:
             return
 
-        create_task(piece_callback(index, begin, data))
+        successful = await piece_callback(index, begin, data)
+
+        if successful:
+            async with self._stats_lock:
+                self._peer_uploaded += BLOCK_LENGTH
+
+        await self.check_send_interest()
 
     async def check_send_interest(self):
         if not self._healthy:
@@ -387,13 +435,11 @@ class Peer:
             if choking:
                 self.send_choke()
             else:
-                print(self._addr, self._port, "Unchocked")
                 self.send_unchoke()
 
     async def listen_loop(self, request_callback, piece_callback) -> None:
         if not self._healthy:
             return
-        print(self._addr, self._port, "Started event loop")
 
         while True:
             if self._writer is None or self._reader is None or not self._healthy:
@@ -429,73 +475,16 @@ class Peer:
                 await self.close_connection()
                 self.cancel_loop()
                 break
-            print(self._addr, self._port, message_id)
 
             match message_id:
                 case udpMessage.MessageTypes.choke:
                     self._peer_choking = True
-                    print(
-                        "Peer chocked",
-                        self._addr,
-                        self._port,
-                        "\n_am_chocking",
-                        self._am_chocking,
-                        "\n_am_interested",
-                        self._am_interested,
-                        "\n_peer_chocking",
-                        self._peer_choking,
-                        "\n_peer_interested",
-                        self._peer_interested,
-                        end="\n\n",
-                    )
                 case udpMessage.MessageTypes.unchoke:
                     self._peer_choking = False
-                    print(
-                        "Peer unchocked",
-                        self._addr,
-                        self._port,
-                        "\n_am_chocking",
-                        self._am_chocking,
-                        "\n_am_interested",
-                        self._am_interested,
-                        "\n_peer_chocking",
-                        self._peer_choking,
-                        "\n_peer_interested",
-                        self._peer_interested,
-                        end="\n\n",
-                    )
                 case udpMessage.MessageTypes.interested:
                     self._peer_interested = True
-                    print(
-                        "Peer interested",
-                        self._addr,
-                        self._port,
-                        "\n_am_chocking",
-                        self._am_chocking,
-                        "\n_am_interested",
-                        self._am_interested,
-                        "\n_peer_chocking",
-                        self._peer_choking,
-                        "\n_peer_interested",
-                        self._peer_interested,
-                        end="\n\n",
-                    )
                 case udpMessage.MessageTypes.not_interested:
                     self._peer_interested = False
-                    print(
-                        "Peer not interested",
-                        self._addr,
-                        self._port,
-                        "\n_am_chocking",
-                        self._am_chocking,
-                        "\n_am_interested",
-                        self._am_interested,
-                        "\n_peer_chocking",
-                        self._peer_choking,
-                        "\n_peer_interested",
-                        self._peer_interested,
-                        end="\n\n",
-                    )
 
                 case udpMessage.MessageTypes.have:
                     if length != 5:
@@ -520,9 +509,7 @@ class Peer:
                         begin,
                         length,
                     ) = unpack("!LLL", data[:12])
-                    create_task(
-                        self.handle_request(index, begin, length, request_callback)
-                    )
+                    await self.handle_request(index, begin, length, request_callback)
 
                 case udpMessage.MessageTypes.cancel:
                     if length != 13:
@@ -557,11 +544,13 @@ class Peer:
                         index,
                         begin,
                     ) = unpack("!LL", data[:8])
-                    piece = await asyncio.wait_for(
-                        self._reader.readexactly(length - 9), 5
-                    )
-                    await self.handle_piece(index, begin, piece, piece_callback)
-                    await self.check_send_interest()
+                    try:
+                        piece = await asyncio.wait_for(
+                            self._reader.readexactly(length - 9), 5
+                        )
+                    except TimeoutError:
+                        continue
+                    create_task(self.handle_piece(index, begin, piece, piece_callback))
 
                 case udpMessage.MessageTypes.port:
                     # Not implemented

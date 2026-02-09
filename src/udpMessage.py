@@ -4,7 +4,7 @@ from struct import unpack, pack
 from datetime import datetime, timedelta
 from typing import Deque, Optional
 import asyncio
-from globalVars import PORT
+from globalVars import BLOCK_LENGTH, PORT
 
 
 def msgPack(*data):

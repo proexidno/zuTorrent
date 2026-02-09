@@ -1,13 +1,16 @@
+from asyncio import Semaphore
 from hashlib import sha1
 from math import ceil
 from pathlib import Path
 from typing import Optional
-import aiofiles
-
+from aiofiles import open, os
+from globalVars import MAX_OPEN_IO_FILES
 from torrent import Torrent
 
 
 class FileManager:
+
+    _open_file_semaphore: Semaphore = Semaphore(MAX_OPEN_IO_FILES)
 
     def __init__(self, torrent: Torrent, torrent_root: Path) -> None:
         self._torrent: Torrent = torrent
@@ -17,6 +20,15 @@ class FileManager:
     def check_hash(self, data: bytes, index: int) -> bool:
         right_hash = self._torrent._pieces[index * 20 : (index + 1) * 20]
 
+        if right_hash != sha1(data).digest():
+            print(
+                "Checked",
+                index,
+                "wrong hash",
+                len(data),
+                right_hash,
+                sha1(data).digest(),
+            )
         return right_hash == sha1(data).digest()
 
     def get_files_offset(self, piece_index: int) -> tuple[int, int]:
@@ -34,10 +46,10 @@ class FileManager:
 
     async def write_piece(self, piece_index: int, data: bytes) -> bool:
         if piece_index >= self._torrent._piece_count:
-            return False
+            raise IndexError("Piece index is out of bounds")
 
         if not self.check_hash(data, piece_index):
-            return False
+            raise ValueError("Hash for piece is wrong")
 
         file_index, file_offset = self.get_files_offset(piece_index)
 
@@ -49,18 +61,20 @@ class FileManager:
             )
             piece_offset = self._torrent._piece_length - left
 
-            async with aiofiles.open(
-                self._root_path / self._torrent._files[file_index].path, "wb"
-            ) as f:
-                await f.seek(file_offset)
-                await f.write(data[piece_offset : piece_offset + to_write_bytes])
+            filepath = self._root_path / self._torrent._files[file_index].path
+            file_exists: bool = await os.path.exists(filepath)
+
+            async with self._open_file_semaphore:
+                async with open(filepath, "r+b" if file_exists else "wb") as f:
+                    await f.seek(file_offset)
+                    await f.write(data[piece_offset : piece_offset + to_write_bytes])
 
             left -= to_write_bytes
 
             file_offset = 0
             file_index += 1
 
-        if left > 0:
+        if left > 0 and piece_index < self._torrent._piece_count - 1:
             raise IOError("FileManager did not write full piece")
 
         return True
@@ -79,17 +93,16 @@ class FileManager:
                 left, self._torrent._files[file_index].length - file_offset
             )
 
-            try:
-                async with aiofiles.open(
-                    self._root_path / self._torrent._files[file_index].path, "rb"
-                ) as f:
+            file_path = self._root_path / self._torrent._files[file_index].path
+            if not await os.path.exists(file_path):
+                return
+            async with self._open_file_semaphore:
+                async with open(file_path, "rb") as f:
                     await f.seek(file_offset)
                     data = await f.read(left)
                     if len(data) != to_read_bytes:
                         return
                     buffer.extend(data)
-            except FileNotFoundError:
-                return
 
             left -= to_read_bytes
 
