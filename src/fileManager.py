@@ -20,15 +20,16 @@ class FileManager:
         right_hash = self._torrent._pieces[index * 20 : (index + 1) * 20]
 
         if right_hash != sha1(data).digest():
-            print(
-                "Checked",
-                index,
-                "wrong hash",
-                len(data),
-                sha1(data).digest(),
-                "should be:",
-                right_hash,
-            )
+            # print(
+            #     "Checked",
+            #     index,
+            #     "wrong hash",
+            #     len(data),
+            #     sha1(data).digest(),
+            #     "should be:",
+            #     right_hash,
+            # )
+            pass
         return right_hash == sha1(data).digest()
 
     def get_files_offset(self, piece_index: int) -> tuple[int, int]:
@@ -61,11 +62,12 @@ class FileManager:
             )
             piece_offset = self._torrent._piece_length - left
 
-            filepath = self._root_path / self._torrent._files[file_index].path
-            file_exists: bool = await os.path.exists(filepath)
+            file_path = self._root_path / self._torrent._files[file_index].path
+            await os.makedirs(file_path.parent, exist_ok=True)
+            file_exists: bool = await os.path.exists(file_path)
 
             async with self._open_file_semaphore:
-                async with open(filepath, "r+b" if file_exists else "wb") as f:
+                async with open(file_path, ("r+b" if file_exists else "wb")) as f:
                     await f.seek(file_offset)
                     await f.write(data[piece_offset : piece_offset + to_write_bytes])
 
