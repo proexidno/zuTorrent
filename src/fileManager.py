@@ -1,6 +1,5 @@
 from asyncio import Semaphore
 from hashlib import sha1
-from math import ceil
 from pathlib import Path
 from typing import Optional
 from aiofiles import open, os
@@ -26,8 +25,9 @@ class FileManager:
                 index,
                 "wrong hash",
                 len(data),
-                right_hash,
                 sha1(data).digest(),
+                "should be:",
+                right_hash,
             )
         return right_hash == sha1(data).digest()
 
@@ -115,11 +115,9 @@ class FileManager:
         return bytes(buffer)
 
     async def scan(self) -> bytearray:
-        byte_count = ceil(self._torrent._piece_count / 8)
+        bitfield = bytearray(self._torrent._bitfield_length)
 
-        bitfield = bytearray(byte_count)
-
-        for byte_index in range(byte_count):
+        for byte_index in range(self._torrent._bitfield_length):
             byte: int = 0
 
             for byte_offset in range(8):

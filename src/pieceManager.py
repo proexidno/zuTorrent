@@ -78,9 +78,9 @@ class PieceManager:
                 piece_count += 1 & curr_byte
                 curr_byte >>= 1
 
-        return piece_count
+            return piece_count
 
-    async def check_write_piece(self, piece_index: int, block_offset):
+    async def check_write_piece(self, piece_index: int):
         need_to_write = False
         buf = b""
 
@@ -128,8 +128,6 @@ class PieceManager:
             if block_index < 0 or block_index >= len(self._blocks_pieces[piece_index]):
                 raise IndexError("Block index out of bounds")
 
-            if self._blocks_pieces[piece_index][block_index] != b"":
-                return
             self._blocks_pieces[piece_index][block_index] = data
 
     async def get_block(self, piece_index: int, block_offset: int, length: int):

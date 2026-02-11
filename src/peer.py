@@ -30,8 +30,10 @@ class Peer:
     _their_bitfield: bytearray
     _their_peer_id: bytes
 
-    _running_requests: dict[tuple[int, int], Task] = dict()
+    _running_requests: set[tuple[int, int]] = set()
+    _max_running_requests: int = 5
     _running_requests_lock: Lock = Lock()
+
     _running_pieces: dict[tuple[int, int], Task] = dict()
     _running_pieces_lock: Lock = Lock()
 
@@ -111,6 +113,7 @@ class Peer:
             self.cancel_loop()
             return
         self._loop = create_task(self.listen_loop(request_callback, piece_callback))
+        self.send_unchoke()
 
     def cancel_loop(self):
         if self._loop is None:
@@ -247,29 +250,58 @@ class Peer:
 
         create_task(self.send_message(packet))
 
-    async def send_request(self, index: int, offset: int):
+    async def remove_running_request(self, index: int, offset: int):
+        key = (index, offset)
+
+        async with self._running_requests_lock:
+            if key in self._running_requests:
+                self._running_requests.remove(key)
+
+    def available_for_request(self, index) -> bool:
         if not self._healthy or self._writer is None:
-            return
+            return False
 
         if not self.get_their_piece(index):
-            return
+            return False
 
         if not self._am_interested or self._peer_choking:
-            return
+            return False
+
+        if len(self._running_requests) > self._max_running_requests:
+            return False
+        return True
+
+    async def send_request(self, index: int, offset: int):
+        if not self._healthy or self._writer is None:
+            return False
+
+        if not self.get_their_piece(index):
+            return False
+
+        if not self._am_interested or self._peer_choking:
+            return False
 
         key = (index, offset)
+
         async with self._running_requests_lock:
+            if len(self._running_requests) > self._max_running_requests:
+                return False
+
             if key not in self._running_requests:
-                self._running_requests[key] = create_task(
-                    self.send_reqest_then_delete(index, offset)
-                )
+                message = udpMessage.PeerRequest(index, offset)
+                packet = message.to_bytes()
+
+                await self.send_message(packet)
+
+                self._running_requests.add(key)
+            return True
 
     async def send_piece(self, index: int, offset: int, piece: bytes):
         if not self._healthy or self._writer is None:
-            return
+            return False
 
         if not self._peer_interested or self._am_chocking:
-            return
+            return False
 
         key = (index, offset)
 
@@ -283,19 +315,17 @@ class Peer:
         if not self._healthy or self._writer is None:
             return
 
-        message = udpMessage.PeerCancel(index, offset)
-        packet = message.to_bytes()
-
         async with self._running_requests_lock:
             key = (index, offset)
 
             if key in self._running_requests:
-                create_task(
-                    self.send_message(packet)
-                )  # We could do this only because TCP orders packets
+                message = udpMessage.PeerCancel(index, offset)
+                packet = message.to_bytes()
 
-                self._running_requests[key].cancel()
-                del self._running_requests[key]
+                await self.send_message(
+                    packet
+                )  # We could do this only because TCP orders packets
+                self._running_requests.remove(key)
 
     def send_port(self):
         raise NotImplementedError()
@@ -337,18 +367,6 @@ class Peer:
 
         self._their_bitfield[bitfield_index] = new_byte
 
-    async def send_reqest_then_delete(self, index: int, offset: int):
-        message = udpMessage.PeerRequest(index, offset)
-        packet = message.to_bytes()
-
-        await self.send_message(packet)
-
-        key = (index, offset)
-
-        async with self._running_requests_lock:
-            if key in self._running_requests:
-                del self._running_requests[key]
-
     async def send_piece_then_delete(self, index: int, offset: int, piece: bytes):
         message = udpMessage.PeerPiece(index, offset, piece)
         packet = message.to_bytes()
@@ -383,6 +401,8 @@ class Peer:
             return
 
         successful = await piece_callback(index, begin, data)
+
+        await self.remove_running_request(index, begin)
 
         if successful:
             async with self._stats_lock:
