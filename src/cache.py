@@ -135,8 +135,6 @@ class Cache:
     async def read(
         self, piece_index: int, block_offset: int, length: int
     ) -> Optional[bytes]:
-        piece_begin = length * block_offset
-
         change_waiter: Optional[Future] = None
         async with self._cache_index_lock:
             if piece_index in self._cache_map:
@@ -144,14 +142,14 @@ class Cache:
 
                 data = self._cache[cache_index].data
 
-                return data[piece_begin : piece_begin + length]
+                return data[block_offset : block_offset + length]
             if piece_index in self._pending_changes:
                 change_waiter = self._pending_changes[piece_index]
 
         if change_waiter is not None:
             cache_index = await change_waiter
             data = self._cache[cache_index].data
-            return data[piece_begin : piece_begin + length]
+            return data[block_offset : block_offset + length]
 
         victim_index, new_data = await gather(
             self.find_dump_cache_entry(piece_index),
@@ -164,7 +162,7 @@ class Cache:
         data = await self.set_cache_entry(new_data, False, victim_index, piece_index)
         if data is None:
             return
-        return data[piece_begin : piece_begin + length]
+        return data[block_offset : block_offset + length]
 
     async def write(self, piece_index: int, data: bytes) -> None:
         # If we try to write to file it is given that we didn't have a piece yet
