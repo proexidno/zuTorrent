@@ -430,7 +430,7 @@ class PeerRequest(Message):
     _piece_index: int
     _offset: int
 
-    def __init__(self, piece_index: int, offset: int) -> None:
+    def __init__(self, piece_index: int, offset: int, length: int = BLOCK_LENGTH) -> None:
         """
         <length prefix><message ID><payload>
 
@@ -455,7 +455,7 @@ class PeerRequest(Message):
             "I",
             self._offset,
             "I",
-            2**14,
+            length,
         )
 
 

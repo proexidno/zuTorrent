@@ -15,6 +15,7 @@ from torrent import Torrent
 import asyncio
 from trackerAnnouncer import Announcer
 from random import randrange
+import secrets
 
 from utils import run_with_semaphore
 
@@ -26,7 +27,6 @@ class PeersManager:
 
     _connected_peers: list[Peer] = []
 
-    # _peers_by_tracker: dict[str, set[tuple[str, int]]] = {}
     _torrent: Optional[Torrent] = None
     _announcer: Optional[Announcer] = None
     _peer_id: bytes
@@ -47,7 +47,7 @@ class PeersManager:
     _request_completed: Event = Event()
 
     def __init__(self) -> None:
-        self._peer_id = b"-Zu0005-000000000000"
+        self._peer_id = b"-Zu0005-" + secrets.token_bytes(12)
         self._peer_server = PeerServer(
             self._peer_id,
             self.handle_add_peer,

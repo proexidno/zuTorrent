@@ -1,11 +1,12 @@
-from asyncio import Future, Lock, Semaphore, create_task, gather
+from asyncio import Future, Lock, Semaphore, gather
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
 from fileManager import FileManager
-from globalVars import CACHE_SIZE
+from globalVars import CACHE_SIZE_PERCENT
 from torrent import Torrent
-from math import ceil
+from math import ceil, floor
+import psutil
 
 
 @dataclass
@@ -44,7 +45,7 @@ class Cache:
 
         self._fm = FileManager(self._torrent, Path(root_dir))
 
-        self._cache_size = CACHE_SIZE
+        self._cache_size = floor((CACHE_SIZE_PERCENT * psutil.virtual_memory().total) / (100 * self._torrent._piece_length))
         self._cache = [CacheEntry(bytes())] * self._cache_size
         self._load_entry_semaphore = Semaphore(ceil(self._cache_size * 0.6))
 

@@ -4,6 +4,7 @@ from bencodeTypes import (
     bencodeIntType,
     bencodeListType,
 )
+from globalVars import BLOCK_LENGTH
 from utils import debencode
 from typing import cast
 from math import ceil
@@ -66,12 +67,12 @@ class Torrent:
                 )
                 self._files = []
 
-                for i in range(len(self._files)):
+                for i in range(len(torrent[b"info"][b"files"])):
                     currentFile = torrent[b"info"][b"files"][i]
                     currentFile = cast(bencodeDictType, currentFile)
 
                     currLength = cast(bencodeIntType, currentFile[b"length"])
-                    path = b"/".join(cast(list[bencodeStrType], currentFile[b"length"]))
+                    path = b"/".join(cast(list[bencodeStrType], currentFile[b"path"]))
 
                     self._files.append(
                         torrentFile(Path(path.decode("utf-8")), currLength)
@@ -91,6 +92,13 @@ class Torrent:
             self._piece_length = cast(bencodeIntType, torrent[b"info"][b"piece length"])
 
             self._piece_count = ceil(self._length / self._piece_length)
+
+            self._last_piece_length = self._length % self._piece_length
+
+            self._last_block_offset = (
+                self._last_piece_length // BLOCK_LENGTH
+            ) * BLOCK_LENGTH
+            self._last_block_length = self._last_piece_length % BLOCK_LENGTH
 
             self._bitfield_length = ceil(self._piece_count / 8)
 

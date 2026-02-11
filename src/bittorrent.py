@@ -17,6 +17,11 @@ class BitTorrent:
 
         await self._peers_manager.add_torrent(torrent_path, root_path)
 
+    async def start(self):
+        await self._peers_manager.start_server()
+
+        await self.download_torrent()
+
     async def download_torrent(self) -> None:
         if self._peers_manager._torrent is None:
             return
@@ -26,7 +31,13 @@ class BitTorrent:
         waiting_pieces = deque()
 
         download_start = time.time()
-        self.update_progress(0, download_start)
+
+        for piece_index in missing_pieces:
+            have = await self._peers_manager._piece_manager.get_piece_available(piece_index)
+            if have:
+                completed_pieces.add(piece_index)
+
+        self.update_progress(len(completed_pieces), download_start)
 
         while len(completed_pieces) < self._peers_manager._torrent._piece_count:
             tried_request = False
@@ -113,7 +124,11 @@ class BitTorrent:
                 size /= 1024
                 unit_index += 1
             unit = units[unit_index + 1] if unit_index >= -1 else "KiB"
-            return f"{size:.1f} {unit}"
+            if size >= 100:
+                return f"{size:.1f} {unit}"
+            if size >= 10:
+                return f"{size:.2f} {unit}"
+            return f"{size:.3f} {unit}"
 
         elapsed_seconds = int(time.time() - download_start)
         hours, remainder = divmod(elapsed_seconds, 3600)
@@ -128,9 +143,9 @@ class BitTorrent:
 
         percent = downloaded_bytes / total_bytes if total_bytes > 0 else 0.0
 
-        width = 40
+        width = 60
         filled = int(width * percent)
-        bar = "#" * filled + " " * (width - filled)
+        bar = "#" * filled + "-" * (width - filled)
 
         print(
             "                                                                       ",

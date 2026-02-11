@@ -31,7 +31,7 @@ class Peer:
     _their_peer_id: bytes
 
     _running_requests: set[tuple[int, int]] = set()
-    _max_running_requests: int = 5
+    _max_running_requests: int = 25
     _running_requests_lock: Lock = Lock()
 
     _running_pieces: dict[tuple[int, int], Task] = dict()
@@ -130,7 +130,7 @@ class Peer:
         self._writer.close()
         try:
             await self._writer.wait_closed()
-        except ConnectionResetError:
+        except BrokenPipeError, ConnectionResetError:
             pass
 
         self._writer = None
@@ -142,7 +142,7 @@ class Peer:
             self._reader, self._writer = await asyncio.wait_for(
                 asyncio.open_connection(self._addr, self._port), 2
             )
-        except (TimeoutError, ConnectionRefusedError, OSError):
+        except TimeoutError, ConnectionRefusedError, OSError:
             self._healthy = False
             self.cancel_loop()
             await self.close_connection()
@@ -171,14 +171,14 @@ class Peer:
 
             try:
                 response = await asyncio.wait_for(self._reader.readexactly(68), 10)
-            except (TimeoutError, IncompleteReadError):
+            except TimeoutError, IncompleteReadError:
                 self._healthy = False
                 await self.close_connection()
                 self.cancel_loop()
                 return
 
             self._their_peer_id = message.unpack(response)
-        except (AssertionError, ConnectionResetError, ValueError, OSError):
+        except AssertionError, ConnectionResetError, ValueError, OSError:
             self._healthy = False
             await self.close_connection()
             self.cancel_loop()
@@ -267,7 +267,7 @@ class Peer:
         if not self._am_interested or self._peer_choking:
             return False
 
-        if len(self._running_requests) > self._max_running_requests:
+        if len(self._running_requests) >= self._max_running_requests:
             return False
         return True
 
@@ -282,13 +282,17 @@ class Peer:
             return False
 
         key = (index, offset)
+        length = BLOCK_LENGTH
+
+        if index == self._torrent._piece_count - 1 and offset == self._torrent._last_block_offset:
+            length = self._torrent._last_block_length
 
         async with self._running_requests_lock:
-            if len(self._running_requests) > self._max_running_requests:
+            if len(self._running_requests) >= self._max_running_requests:
                 return False
 
             if key not in self._running_requests:
-                message = udpMessage.PeerRequest(index, offset)
+                message = udpMessage.PeerRequest(index, offset, length)
                 packet = message.to_bytes()
 
                 await self.send_message(packet)
@@ -467,7 +471,7 @@ class Peer:
 
             try:
                 data = await asyncio.wait_for(self._reader.readexactly(4), 120)
-            except (TimeoutError, IncompleteReadError, ConnectionResetError):
+            except TimeoutError, IncompleteReadError, ConnectionResetError:
                 self._healthy = False
                 await self.close_connection()
                 self.cancel_loop()
@@ -490,7 +494,7 @@ class Peer:
             try:
                 message_id = udpMessage.MessageTypes(msg_id)
             except ValueError:
-                print("Unknown msg_id")
+                print(self._addr, self._port, "Unknown msg_id", msg_id)
                 self._healthy = False
                 await self.close_connection()
                 self.cancel_loop()
@@ -556,7 +560,7 @@ class Peer:
                     await self.check_send_interest()
 
                 case udpMessage.MessageTypes.piece:
-                    if length > 9 + BLOCK_LENGTH:
+                    if length != 9 + BLOCK_LENGTH and length != 9 + self._torrent._last_block_length:
                         raise ValueError("Invalid message length")
 
                     data = await asyncio.wait_for(self._reader.readexactly(8), 5)
