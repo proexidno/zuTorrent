@@ -34,8 +34,8 @@ class Torrent:
     def __init__(self) -> None:
         pass
 
-    def open(self, path):
-        with open(path, "rb") as f:
+    def open(self, torrent_path: Path):
+        with open(torrent_path, "rb") as f:
             r = f.read()
 
             torrent = cast(bencodeDictType, debencode(r))

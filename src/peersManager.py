@@ -1,6 +1,7 @@
 from asyncio.futures import Future
 from asyncio.locks import Event, Lock, Semaphore
 from asyncio.tasks import Task
+from pathlib import Path
 from typing import Optional
 from globalVars import (
     MAX_BLOCK_LENGTH,
@@ -57,7 +58,8 @@ class PeersManager:
 
     async def add_torrent(self, path: str, torrent_root: str):
         self._torrent = Torrent()
-        self._torrent.open(path)
+        torrent_path: Path = Path(path)
+        self._torrent.open(torrent_path)
 
         self._piece_manager = PieceManager(self._torrent, torrent_root)
         await self._piece_manager.scan()
@@ -69,16 +71,14 @@ class PeersManager:
 
     async def start_server(self):
         await self._peer_server.start()
-        print("TCP server started on port", PORT)
+        print("DEBUG: TCP server started on port", PORT)
 
     async def reannounce_trackers(self):
         if self._torrent is None or self._announcer is None:
             return
-        print("DEBUG: Started announcing to trackers")
         response = await self._announcer.announce(
             self._uploaded, self._downloaded, self._torrent._length
         )
-        print("DEBUG: Finished announcing to trackers")
 
         connections: list = []
 
@@ -90,11 +90,12 @@ class PeersManager:
                     continue
                 seen_peers.add(peer)
 
-                if peer in self._peers and not self._peers[peer]._healthy:
-                    # Give a chance to reconnect
-                    rand = randrange(10)
-                    if rand != 0:
-                        continue
+                async with self._peers_lock:
+                    if peer in self._peers and not self._peers[peer]._healthy:
+                        # Give a chance to reconnect
+                        rand = randrange(10)
+                        if rand != 0:
+                            continue
 
                 newPeer = await self.handle_add_peer(peer)
                 if newPeer is None:

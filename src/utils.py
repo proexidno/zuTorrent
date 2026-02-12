@@ -2,9 +2,29 @@ from asyncio import Semaphore
 from typing import Coroutine, Any, Dict, List
 from bencodeTypes import *
 
+
+def format_bytes(bytes_val):
+    if bytes_val == 0:
+        return "0 KiB"
+    units = ["KiB", "MiB", "GiB", "TiB"]
+    size = bytes_val
+    unit_index = -1
+    size /= 1024
+    while size >= 1024 and unit_index < len(units) - 2:
+        size /= 1024
+        unit_index += 1
+    unit = units[unit_index + 1] if unit_index >= -1 else "KiB"
+    if size >= 100:
+        return f"{size:.1f} {unit}"
+    if size >= 10:
+        return f"{size:.2f} {unit}"
+    return f"{size:.3f} {unit}"
+
+
 async def run_with_semaphore(semaphore: Semaphore, task: Coroutine[Any, Any, Any]):
     async with semaphore:
         return await task
+
 
 def bencodeDict(inp: Dict[str, str | int | List | Dict]) -> bytes:
     res: bytes = b"d"
@@ -31,6 +51,7 @@ def bencodeDict(inp: Dict[str, str | int | List | Dict]) -> bytes:
             )
     res += b"e"
     return res
+
 
 def bencodeList(inp: List[int | str | bytes | list | Dict]) -> bytes:
     res = b"l"

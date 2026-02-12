@@ -1,19 +1,23 @@
 import asyncio
+from asyncio.locks import Event
+from asyncio.tasks import create_task
 from collections import deque
 from globalVars import BLOCK_LENGTH
 from peersManager import PeersManager
 from random import shuffle
 import time
 
+from utils import format_bytes
 
-class BitTorrent:
+
+class ZuTorrent:
 
     _peers_manager: PeersManager
 
     def __init__(self) -> None:
         pass
 
-    async def add_torrent(self, torrent_path: str, root_path: str = "./"):
+    async def add_torrent(self, torrent_path: str, root_path: str):
         self._peers_manager = PeersManager()
 
         await self._peers_manager.add_torrent(torrent_path, root_path)
@@ -21,12 +25,39 @@ class BitTorrent:
     async def start(self):
         await self._peers_manager.start_server()
 
-        await self.download_torrent_random()
+        announce_event = Event()
+        print("DEBUG: Started announcing to trackers")
+        announce_task = create_task(self.reannounce_loop(announce_event))
+        await announce_event.wait()
+        print("DEBUG: Finished announcing to trackers")
 
-    async def download_torrent_random(self) -> None:
-        if self._peers_manager._torrent is None:
+        try:
+            await self.download_torrent_random()
+        except KeyboardInterrupt:
+            announce_task.cancel()
+            self._peers_manager.cancel_peer_loops()
             return
 
+        try:
+            await announce_task
+        except KeyboardInterrupt:
+            announce_task.cancel()
+            self._peers_manager.cancel_peer_loops()
+            return
+
+        try:
+            tasks = []
+            async with self._peers_manager._peers_lock:
+                for peer in self._peers_manager._peers.values():
+                    tasks.append(peer._loop)
+            asyncio.gather(*tasks)
+        except KeyboardInterrupt:
+            self._peers_manager.cancel_peer_loops()
+
+    async def download_torrent_random(self) -> None:
+        assert self._peers_manager._torrent is not None
+
+        print("DEBUG: Started Download")
         completed_pieces = set()
         pieces = list(range(self._peers_manager._torrent._piece_count))
         shuffle(pieces)
@@ -108,6 +139,17 @@ class BitTorrent:
         print()
         print("Downloaded successfuly")
 
+    async def reannounce_loop(self, event: Event):
+        await self._peers_manager.reannounce_trackers()
+        event.set()
+        event.clear()
+
+        while True:
+            await asyncio.sleep(20 * 60)
+            await self._peers_manager.reannounce_trackers()
+            # event.set()
+            # event.cleat()
+
     def update_progress(self, piece_count: int, download_start):
         if self._peers_manager._torrent is None:
             return
@@ -117,23 +159,6 @@ class BitTorrent:
 
         downloaded_bytes = piece_count * piece_length
         total_bytes = total_pieces * piece_length
-
-        def format_bytes(bytes_val):
-            if bytes_val == 0:
-                return "0 KiB"
-            units = ["KiB", "MiB", "GiB", "TiB"]
-            size = bytes_val
-            unit_index = -1
-            size /= 1024
-            while size >= 1024 and unit_index < len(units) - 2:
-                size /= 1024
-                unit_index += 1
-            unit = units[unit_index + 1] if unit_index >= -1 else "KiB"
-            if size >= 100:
-                return f"{size:.1f} {unit}"
-            if size >= 10:
-                return f"{size:.2f} {unit}"
-            return f"{size:.3f} {unit}"
 
         elapsed_seconds = int(time.time() - download_start)
         hours, remainder = divmod(elapsed_seconds, 3600)
