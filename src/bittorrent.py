@@ -2,6 +2,7 @@ import asyncio
 from collections import deque
 from globalVars import BLOCK_LENGTH
 from peersManager import PeersManager
+from random import shuffle
 import time
 
 
@@ -20,20 +21,24 @@ class BitTorrent:
     async def start(self):
         await self._peers_manager.start_server()
 
-        await self.download_torrent()
+        await self.download_torrent_random()
 
-    async def download_torrent(self) -> None:
+    async def download_torrent_random(self) -> None:
         if self._peers_manager._torrent is None:
             return
 
         completed_pieces = set()
-        missing_pieces = deque(range(self._peers_manager._torrent._piece_count))
+        pieces = list(range(self._peers_manager._torrent._piece_count))
+        shuffle(pieces)
+        missing_pieces = deque(pieces)
         waiting_pieces = deque()
 
         download_start = time.time()
 
         for piece_index in missing_pieces:
-            have = await self._peers_manager._piece_manager.get_piece_available(piece_index)
+            have = await self._peers_manager._piece_manager.get_piece_available(
+                piece_index
+            )
             if have:
                 completed_pieces.add(piece_index)
 
