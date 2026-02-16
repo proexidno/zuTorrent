@@ -18,15 +18,13 @@ if __name__ == "__main__":
         description="A asyncio-based BitTorrent client.", prog="zuTorrent"
     )
     parser.add_argument("--verion", action="version", version="%(prog)s 0.1.0")
+    parser.add_argument("torrent_file", help="Path to the .torrent file to download")
     parser.add_argument(
-        "torrent_file_path", help="Path to the .torrent file to download"
-    )
-    parser.add_argument(
-        "torrent_root",
+        "download_directory",
         nargs="?",
         default="./",
         help="Directory to save downloaded files (default: ./)",
     )
     args = parser.parse_args()
 
-    asyncio.run(main(args.torrent_file_path, args.torrent_root))
+    asyncio.run(main(args.torrent_file, args.download_directory))
